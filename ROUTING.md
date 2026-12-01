@@ -94,8 +94,10 @@ server considers accounts in this order:
    weekly-exhausted accounts from included-quota placement.
 2. If all available accounts publish model catalogs and at least one of them
    carries the requested model and service tier, exclude the accounts that lack
-   it. When no available account carries it, keep every candidate and let
-   upstream answer for the model.
+   it. A cooling account counts as available here, so a cooldown on the only
+   account with a tier delays the request with `Retry-After` instead of sending
+   it to an account without the tier. When no such account carries it, keep
+   every candidate and let upstream answer for the model.
 3. Prefer manual priority.
 4. Prefer an account with a reset credit that expires within 24 hours, ordered
    by expiration time.
@@ -211,8 +213,7 @@ rounded up to seconds. Fresh placement blocked by cooldowns reports the earliest
 eligible recovery, including credit accounts. Unknown quota and provisional
 claim conflicts retain the default retry hint.
 
-The server records the account from each `response.created` event. A
-`generate:false` warmup records the route without adding a turn.
+The server records the account from each `response.created` event.
 
 ### Relay and ownership
 
@@ -220,6 +221,11 @@ The server records the account from each `response.created` event. A
   pressure, and last-used order.
 - Child threads inherit the session account. A thread's accepted route outranks
   a newer sibling route.
+- The relay answers a `generate:false` warmup on an unpinned socket itself.
+  Codex sends the warmup without the turn's service tier, then sends the first
+  turn as an increment on the warmup's response. The relay prepends the warmup
+  input to that turn and drops its `previous_response_id`, so the first turn is
+  portable and its own model and tier choose the account.
 - The relay checks model support before it sends the first turn. It may change
   accounts at that point if the request carries portable input. Once the first
   turn starts, the relay pins the socket to its account.

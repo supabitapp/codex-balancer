@@ -625,38 +625,6 @@ func TestWebSocketFailedTurnDoesNotBindAnAccountBeforeResponseCreated(t *testing
 	}
 }
 
-func TestWebSocketAcceptedWarmupBindsTheRouteWithoutCountingUsage(t *testing.T) {
-	upstream := newWebSocketUpstream(t, func(_ string, conn *websocket.Conn, _ websocketEnvelope) {
-		writeWebSocketEvent(t, conn, map[string]any{"type": "response.created"})
-		writeWebSocketEvent(t, conn, map[string]any{"type": "response.completed"})
-	})
-	defer upstream.Close()
-	owner := testAccount("account-owner", 0)
-	fresh := testAccount("account-fresh", 20)
-	server, proxy := newWebSocketProxy(t, upstream.URL, []*Account{owner, fresh})
-	headers := codexWebSocketHeaders("session", "thread")
-
-	warmup, _ := dialWebSocket(t, proxy.URL, headers)
-	completeWebSocketTurn(t, warmup, map[string]any{"type": "response.create", "generate": false, "input": []any{}})
-	warmup.CloseNow()
-	if got := server.stats.snapshot().Turns; got != 0 {
-		t.Fatalf("turns after warmup = %d, want route acceptance without usage inflation", got)
-	}
-	setTestAccountUsage(owner, 90)
-	setTestAccountUsage(fresh, 0)
-	fresh.RoutingMode = routingModePriority
-
-	turn, _ := dialWebSocket(t, proxy.URL, headers)
-	defer turn.CloseNow()
-	completeWebSocketTurn(t, turn, map[string]any{"type": "response.create", "input": []any{}})
-	if got := fmt.Sprint(upstream.RequestAccounts()); got != "[account-owner account-owner]" {
-		t.Fatalf("request accounts = %s, want response.created warmup to retain the cache owner", got)
-	}
-	if got := server.stats.snapshot().Turns; got != 1 {
-		t.Fatalf("turns after real request = %d, want only generated work counted", got)
-	}
-}
-
 func TestWebSocketPortableReplayMovesFromAnIncompatibleOwnerAndRebinds(t *testing.T) {
 	upstream := newWebSocketUpstream(t, func(_ string, conn *websocket.Conn, _ websocketEnvelope) {
 		writeWebSocketEvent(t, conn, map[string]any{"type": "response.created"})

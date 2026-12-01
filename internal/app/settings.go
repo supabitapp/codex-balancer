@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -63,13 +62,8 @@ func (m fastMode) override(data []byte, tier string) ([]byte, string, error) {
 		return nil, "", err
 	}
 	fields["service_tier"], _ = json.Marshal(tier)
-	var encoded bytes.Buffer
-	encoder := json.NewEncoder(&encoded)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(fields); err != nil {
-		return nil, "", err
-	}
-	return bytes.TrimSuffix(encoded.Bytes(), []byte("\n")), tier, nil
+	encoded, err := encodeRequestFields(fields)
+	return encoded, tier, err
 }
 
 // Closing a policy's notification channel reaches every relay that captured it,

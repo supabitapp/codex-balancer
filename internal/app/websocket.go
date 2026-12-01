@@ -365,6 +365,16 @@ func websocketRequestPortable(event websocketEnvelope) bool {
 		strings.TrimSpace(event.ClientMetadata[codexTurnStateKey]) == ""
 }
 
+func encodeRequestFields(fields map[string]json.RawMessage) ([]byte, error) {
+	var encoded bytes.Buffer
+	encoder := json.NewEncoder(&encoded)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(fields); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(encoded.Bytes(), []byte("\n")), nil
+}
+
 func websocketRouteFrom(headers http.Header) websocketRoute {
 	return websocketRoute{
 		session: firstWebSocketHeader(headers, "session_id", "session-id", "x-codex-session-id", "x-codex-conversation-id", "x-session-affinity", "x-session-id"),

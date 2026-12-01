@@ -26,6 +26,7 @@ type responsesWebSocketRelay struct {
 	pending               []websocketMessage
 	pendingBytes          int
 	pinned                bool
+	warmup                *websocketWarmup
 	socketID              uint64
 	fastMode              fastMode
 	policyChanged         <-chan struct{}
@@ -275,6 +276,18 @@ func (r *responsesWebSocketRelay) handleResponseCreate(message websocketMessage,
 	if r.fastModeChanged() {
 		return false
 	}
+	if !r.pinned {
+		if r.warmup != nil && event.PreviousResponseID == r.warmup.id {
+			var expanded bool
+			if message, event, expanded = r.warmup.expand(message); !expanded {
+				r.closeDownstream(websocket.StatusInternalError, "could not expand warmup increment")
+				return false
+			}
+		}
+		if warmup, ok := websocketWarmupRequest(message, event); ok {
+			return r.answerWarmup(warmup)
+		}
+	}
 	var err error
 	message.data, event.ServiceTier, err = r.fastMode.override(message.data, event.ServiceTier)
 	if err != nil {
@@ -297,6 +310,7 @@ func (r *responsesWebSocketRelay) handleResponseCreate(message websocketMessage,
 	allowed := r.server.allowedAccounts(event.Model, event.ServiceTier)
 	observation(r.ctx).event(r.ctx, "turn_preflight", attribute.String("account", r.current.account.id()), attribute.Bool("pinned", r.pinned), attribute.Bool("account_move", r.current.moved), attribute.Bool("model_tier_allowed", accountAllowed(allowed, r.current.account.id())), attribute.Bool("catalog_filter_active", allowed != nil), attribute.Bool("portable_frame", websocketRequestPortable(event)), attribute.Bool("turn_state_header_present", strings.TrimSpace(r.request.Header.Get(codexTurnStateKey)) != ""))
 	if (r.current.moved || !accountAllowed(allowed, r.current.account.id())) && !websocketRequestPortable(event) {
+		r.server.log.Info("websocket refused account-bound turn", "thread", r.thread, "account", r.current.account.id(), "model", event.Model, "service_tier", event.ServiceTier, "account_move", r.current.moved, "pinned", r.pinned)
 		r.refuseTurn(websocket.StatusTryAgainLater, httpResponseFailure{Status: 400, Code: "account_bound_request", Type: "invalid_request_error", Message: errAccountBoundTurn.Error()})
 		return false
 	}

@@ -24,8 +24,7 @@ func (d routingDecision) cooldownRecovery(allowed map[string]bool) time.Time {
 		if !until.After(d.now) {
 			continue
 		}
-		candidate.cooldown = time.Time{}
-		if !candidate.available(d.now) && !candidate.creditAvailable(d.now) {
+		if !candidate.availableAfterCooldown(d.now) {
 			continue
 		}
 		if earliest.IsZero() || until.Before(earliest) {
