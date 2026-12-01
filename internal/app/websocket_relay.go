@@ -365,6 +365,7 @@ func (r *responsesWebSocketRelay) ensureCompatibleAccount(event websocketEnvelop
 
 func (r *responsesWebSocketRelay) pin() bool {
 	r.pinned = true
+	r.warmup = nil
 	r.readers = append(r.readers, readWebSocketMessages(r.ctx, r.current.conn, false, r.messages))
 	for _, queued := range r.pending {
 		if !r.writeUpstream(queued) {

@@ -19,7 +19,7 @@ type websocketWarmup struct {
 }
 
 func websocketWarmupRequest(message websocketMessage, event websocketEnvelope) (*websocketWarmup, bool) {
-	if event.Generate == nil || *event.Generate {
+	if event.Generate == nil || *event.Generate || !websocketRequestPortable(event) {
 		return nil, false
 	}
 	var request struct {
@@ -39,8 +39,12 @@ func (w *websocketWarmup) expand(message websocketMessage) (websocketMessage, we
 		return message, event, false
 	}
 	delete(fields, "previous_response_id")
-	fields["input"], _ = json.Marshal(append(slices.Clone(w.input), input...))
-	data, err := encodeRequestFields(fields)
+	merged, err := encodeUnescapedJSON(append(slices.Clone(w.input), input...))
+	if err != nil {
+		return message, event, false
+	}
+	fields["input"] = merged
+	data, err := encodeUnescapedJSON(fields)
 	if err != nil || json.Unmarshal(data, &event) != nil {
 		return message, event, false
 	}

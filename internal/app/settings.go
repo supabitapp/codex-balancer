@@ -62,7 +62,7 @@ func (m fastMode) override(data []byte, tier string) ([]byte, string, error) {
 		return nil, "", err
 	}
 	fields["service_tier"], _ = json.Marshal(tier)
-	encoded, err := encodeRequestFields(fields)
+	encoded, err := encodeUnescapedJSON(fields)
 	return encoded, tier, err
 }
 

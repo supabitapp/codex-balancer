@@ -365,11 +365,11 @@ func websocketRequestPortable(event websocketEnvelope) bool {
 		strings.TrimSpace(event.ClientMetadata[codexTurnStateKey]) == ""
 }
 
-func encodeRequestFields(fields map[string]json.RawMessage) ([]byte, error) {
+func encodeUnescapedJSON(value any) ([]byte, error) {
 	var encoded bytes.Buffer
 	encoder := json.NewEncoder(&encoded)
 	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(fields); err != nil {
+	if err := encoder.Encode(value); err != nil {
 		return nil, err
 	}
 	return bytes.TrimSuffix(encoded.Bytes(), []byte("\n")), nil
