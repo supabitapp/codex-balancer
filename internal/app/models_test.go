@@ -168,6 +168,27 @@ func TestModelCatalogDoesNotFilterIncompleteCoverage(t *testing.T) {
 	}
 }
 
+func TestModelCatalogIgnoresMissingCatalogForCoolingAccount(t *testing.T) {
+	limited := testAccount("account-limited", 0)
+	ultrafast := testAccount("account-ultrafast", 20)
+	cooling := testAccount("account-cooling", 10)
+	cooling.cooldown = time.Now().Add(time.Minute)
+	catalog := newModelCatalog()
+	catalog.replace(
+		[]string{limited.id(), ultrafast.id()},
+		map[string][]modelEntry{
+			limited.id():   {testModelEntry("gpt-astra", "priority")},
+			ultrafast.id(): {testModelEntry("gpt-astra", "priority", "ultrafast")},
+		},
+		"0.1.0",
+	)
+
+	allowed := catalog.allowedAccounts([]*Account{limited, ultrafast, cooling}, "gpt-astra", "ultrafast")
+	if got := fmt.Sprint(allowedAccountIDs(allowed)); got != "[account-ultrafast]" {
+		t.Fatalf("allowed accounts = %s, want a cooling account without a catalog to keep the filter", got)
+	}
+}
+
 func TestModelCatalogIgnoresMissingCatalogForUnavailableAccount(t *testing.T) {
 	a := testAccount("account-a", 0)
 	b := testAccount("account-b", 20)
