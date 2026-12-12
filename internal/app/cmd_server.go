@@ -199,10 +199,9 @@ func serverCmd(args []string) (resultErr error) {
 	defer listener.Close()
 
 	log.Info("loading initial account quotas", "accounts", pool.count())
-	srv.pollAllUsage(ctx)
+	srv.startUsagePolling(ctx, *poll)
 	log.Info("initial account quota refresh complete", "accounts", pool.count())
 
-	go srv.watchUsage(ctx, *poll)
 	go srv.watchModels(ctx)
 	go srv.watchPriceCatalog(ctx)
 

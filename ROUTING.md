@@ -167,8 +167,9 @@ of quota does not trigger a reset.
 Before sending a redemption, the server records the attempt in SQLite.
 For five minutes after a manual or automatic attempt, all servers sharing that
 database skip automatic redemption for the account. This protects other credits
-even if the server restarts or the upstream response is lost. The admin Reset
-action remains available for explicit redemption.
+even if the server restarts or the upstream response is lost. A failed request
+can therefore leave a credit unused. The admin Reset action remains available
+for explicit redemption.
 
 For an identified route, a handshake leaves the last-used timestamp unchanged.
 `response.created` updates it. An anonymous socket has no thread or session

@@ -39,7 +39,7 @@ func TestWebSocketStopsRoutingAfterFreeDowngrade(t *testing.T) {
 				}
 			}
 
-			owner.adopt(time.Now(), "free", window{}, window{}, nil, nil, nil)
+			owner.adoptUsage(time.Now(), usagePayload{PlanType: "free"})
 			writeWebSocketEvent(t, conn, turn)
 			readCloseStatus(t, conn, websocket.StatusServiceRestart)
 			if got := fmt.Sprint(upstream.RequestAccounts()); got != "[owner]" {

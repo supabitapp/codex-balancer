@@ -162,6 +162,7 @@ func (u usageWindow) window(fetchedAt time.Time) window {
 }
 
 func (s *server) pollUsage(ctx context.Context, account *Account) error {
+	started := time.Now()
 	resp, err := s.doAccountRequest(ctx, account, http.MethodGet, accountAPIBaseURL+"/usage", nil)
 	if err != nil {
 		return err
@@ -176,25 +177,12 @@ func (s *server) pollUsage(ctx context.Context, account *Account) error {
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
 		return err
 	}
-	fetchedAt := time.Now()
-	account.adopt(
-		fetchedAt,
-		payload.PlanType,
-		payload.RateLimit.PrimaryWindow.window(fetchedAt),
-		payload.RateLimit.SecondaryWindow.window(fetchedAt),
-		payload.bankedResets(),
-		payload.SpendControl,
-		payload.Credits,
-	)
+	if account.adoptUsage(started, payload) {
+		s.log.Info("account stopped accepting new websockets", "account", account.id(), "source", "usage_poll")
+	}
 	var limitReached any
 	if payload.RateLimit.LimitReached != nil {
 		limitReached = *payload.RateLimit.LimitReached
-		if *payload.RateLimit.LimitReached && account.markSpent() {
-			s.log.Info("account stopped accepting new websockets",
-				"account", account.id(),
-				"source", "usage_poll",
-			)
-		}
 	}
 	attrs := []any{"reported_limit_reached", limitReached}
 	attrs = append(attrs, routingLogAttrs(account.routingCandidate(), time.Now())...)
@@ -203,6 +191,7 @@ func (s *server) pollUsage(ctx context.Context, account *Account) error {
 }
 
 func (s *server) pollResetCredits(ctx context.Context, account *Account) ([]resetCredit, error) {
+	started := time.Now()
 	resp, err := s.doAccountRequest(ctx, account, http.MethodGet, accountAPIBaseURL+"/rate-limit-reset-credits", nil)
 	if err != nil {
 		return nil, err
@@ -215,8 +204,7 @@ func (s *server) pollResetCredits(ctx context.Context, account *Account) ([]rese
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
 		return nil, err
 	}
-	fetchedAt := time.Now()
-	account.adoptResetCredits(fetchedAt, payload.AvailableCount, payload.Credits)
+	account.adoptResetCredits(started, payload.AvailableCount, payload.Credits)
 	return payload.Credits, nil
 }
 
@@ -383,33 +371,47 @@ func (s *server) reauthorize(account *Account) error {
 	return nil
 }
 
-func (a *Account) adopt(fetchedAt time.Time, planType string, primary, secondary window, banked *int64, spendControl *spendControlPayload, credits *creditsPayload) {
+func (a *Account) adoptUsage(started time.Time, payload usagePayload) (becameSpent bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.usageFetchedAt = fetchedAt
-	a.spendControl = cloneSpendControl(spendControl)
-	a.credits = cloneCredits(credits)
-	a.creditsRejected = false
-	if planType != "" {
-		a.planType = planType
+	if started.Before(a.usageFetchedAt) {
+		return false
 	}
+	a.usageFetchedAt = started
+	a.spendControl = cloneSpendControl(payload.SpendControl)
+	a.credits = cloneCredits(payload.Credits)
+	a.creditsRejected = false
+	if payload.PlanType != "" {
+		a.planType = payload.PlanType
+	}
+	primary := payload.RateLimit.PrimaryWindow.window(started)
+	secondary := payload.RateLimit.SecondaryWindow.window(started)
 	if primary.known() {
 		a.primary = primary
 	}
 	if secondary.known() {
 		a.secondary = secondary
 	}
-	if banked != nil && (!a.resetCredits.known || a.resetCredits.count != *banked) {
+	if banked := payload.bankedResets(); banked != nil && !started.Before(a.resetCredits.fetchedAt) && (!a.resetCredits.known || a.resetCredits.count != *banked) {
 		a.resetCredits = resetCreditState{known: true, count: *banked}
+	}
+	if payload.RateLimit.LimitReached != nil && *payload.RateLimit.LimitReached {
+		becameSpent = !a.spent
+		a.spent = true
+		return becameSpent
 	}
 	if (a.primary.known() || a.secondary.known()) && a.pressure() < 100 && !spendLimitReached(a.spendControl) {
 		a.spent = false
 	}
+	return false
 }
 
 func (a *Account) adoptResetCredits(fetchedAt time.Time, count int64, credits []resetCredit) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if fetchedAt.Before(a.resetCredits.fetchedAt) {
+		return
+	}
 	a.resetCredits = resetCreditState{
 		fetchedAt: fetchedAt,
 		known:     true,
@@ -430,18 +432,8 @@ func (a *Account) pollsDue(now time.Time, every time.Duration) (usage, resetCred
 	return usage, resetCredits
 }
 
-func (s *server) pollAllUsage(ctx context.Context) {
-	s.pollAccountData(ctx, 0, true)
-}
-
-func (s *server) pollDueUsage(ctx context.Context, every time.Duration) {
-	if every <= 0 {
-		return
-	}
-	s.pollAccountData(ctx, every, false)
-}
-
-func (s *server) pollAccountData(ctx context.Context, every time.Duration, force bool) {
+func (s *server) pollAccountData(ctx context.Context, every time.Duration, polled chan<- struct{}) {
+	force := every == 0
 	for _, account := range s.pool.all() {
 		if account.needsReauth() {
 			continue
@@ -470,7 +462,13 @@ func (s *server) pollAccountData(ctx context.Context, every time.Duration, force
 			_, resetCreditsDue = account.pollsDue(time.Now(), every)
 		}
 		if !poll(resetCreditsDue, "reset credits", func() error {
-			_, err := s.pollResetCredits(ctx, account)
+			credits, err := s.pollResetCredits(ctx, account)
+			if len(credits) > 0 {
+				select {
+				case polled <- struct{}{}:
+				default:
+				}
+			}
 			return err
 		}) {
 			return
@@ -478,27 +476,30 @@ func (s *server) pollAccountData(ctx context.Context, every time.Duration, force
 	}
 }
 
-func (s *server) watchUsage(ctx context.Context, every time.Duration) {
+func (s *server) startUsagePolling(ctx context.Context, every time.Duration) {
 	if every <= 0 {
+		s.pollAccountData(ctx, 0, nil)
 		return
 	}
-
 	polled := make(chan struct{}, 1)
 	go s.watchExpiringResets(ctx, polled)
-	ticker := time.NewTicker(min(every, urgentUsageRefreshInterval))
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			s.pollDueUsage(ctx, every)
+	s.pollAccountData(ctx, 0, polled)
+	go func() {
+		ticker := time.NewTicker(min(every, urgentUsageRefreshInterval))
+		defer ticker.Stop()
+		for {
 			select {
-			case polled <- struct{}{}:
-			default:
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				s.pollAccountData(ctx, every, polled)
+				select {
+				case polled <- struct{}{}:
+				default:
+				}
 			}
 		}
-	}
+	}()
 }
 
 func (s *server) watchExpiringResets(ctx context.Context, polled <-chan struct{}) {
