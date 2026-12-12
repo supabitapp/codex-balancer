@@ -165,10 +165,10 @@ func (s *Store) Close() error { return s.db.Close() }
 
 func (s *Store) configure() error {
 	for _, pragma := range []string{
+		"PRAGMA busy_timeout = 5000",
 		"PRAGMA journal_mode = WAL",
 		"PRAGMA synchronous = FULL",
 		"PRAGMA foreign_keys = ON",
-		"PRAGMA busy_timeout = 5000",
 	} {
 		if _, err := s.db.Exec(pragma); err != nil {
 			return err

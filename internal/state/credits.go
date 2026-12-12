@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"database/sql"
 	"time"
 )
 
@@ -11,29 +12,25 @@ ALTER TABLE accounts ADD COLUMN allow_credits INTEGER NOT NULL DEFAULT 0 CHECK (
 const resetAttemptSchema = `ALTER TABLE accounts ADD COLUMN last_reset_attempt_ns INTEGER NOT NULL DEFAULT 0;`
 
 func (s *Store) migrateAccountCredits() error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for _, column := range []struct{ name, schema string }{
-		{"allow_credits", accountCreditsSchema},
-		{"last_reset_attempt_ns", resetAttemptSchema},
-	} {
-		var present int
-		if err := tx.QueryRow("SELECT count(*) FROM pragma_table_info('accounts') WHERE name = ?", column.name).Scan(&present); err != nil {
-			return err
-		}
-		if present == 0 {
-			if _, err := tx.Exec(column.schema); err != nil {
+	return s.immediate(func(conn *sql.Conn) error {
+		ctx := context.Background()
+		for _, column := range []struct{ name, schema string }{
+			{"allow_credits", accountCreditsSchema},
+			{"last_reset_attempt_ns", resetAttemptSchema},
+		} {
+			var present int
+			if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM pragma_table_info('accounts') WHERE name = ?", column.name).Scan(&present); err != nil {
 				return err
 			}
+			if present == 0 {
+				if _, err := conn.ExecContext(ctx, column.schema); err != nil {
+					return err
+				}
+			}
 		}
-	}
-	if _, err := tx.Exec("PRAGMA user_version = 11"); err != nil {
+		_, err := conn.ExecContext(ctx, "PRAGMA user_version = 11")
 		return err
-	}
-	return tx.Commit()
+	})
 }
 
 func (s *Store) LastResetAttempt(ctx context.Context, accountID string) (time.Time, error) {
