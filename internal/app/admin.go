@@ -434,7 +434,7 @@ func (s *server) adminRefreshAccount(w http.ResponseWriter, r *http.Request, ses
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	usageErr := s.pollUsage(ctx, account)
-	creditsErr := s.pollResetCredits(ctx, account)
+	_, creditsErr := s.pollResetCredits(ctx, account)
 	notice, status := "Quota and banked credits refreshed for "+label(account)+".", http.StatusOK
 	if usageErr != nil || creditsErr != nil {
 		s.log.Warn("admin account refresh failed", "account", account.id(), "usage_error", usageErr, "credits_error", creditsErr)
@@ -454,14 +454,7 @@ func (s *server) adminBankedReset(w http.ResponseWriter, r *http.Request, sessio
 	defer account.resetMu.Unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	result, selected, err := s.consumeResetCredit(ctx, account, func(credits []resetCredit) (resetCredit, bool) {
-		for _, credit := range credits {
-			if credit.ID == creditID && credit.available() && (credit.ExpiresAt == nil || credit.ExpiresAt.After(time.Now())) {
-				return credit, true
-			}
-		}
-		return resetCredit{}, false
-	})
+	result, selected, err := s.consumeResetCredit(ctx, account, creditID)
 	if err != nil {
 		s.log.Warn("admin banked reset failed", "account", account.id(), "error", err)
 		s.renderAdmin(w, r, session, "Could not confirm the banked reset. Refresh before trying again.", "", http.StatusBadGateway)
@@ -475,17 +468,7 @@ func (s *server) adminBankedReset(w http.ResponseWriter, r *http.Request, sessio
 		notice = "The account has no rate limits to reset."
 	}
 	s.stats.note("admin account reset", account.id(), notice)
-	if result.Code == "reset" {
-		timer := time.NewTimer(3 * time.Second)
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-		case <-ctx.Done():
-		}
-	}
-	usageErr := s.pollUsage(ctx, account)
-	creditsErr := s.pollResetCredits(ctx, account)
-	if usageErr != nil || creditsErr != nil {
+	if err := s.refreshAfterReset(ctx, account, result.Code); err != nil {
 		notice += " Could not refresh account data; it will update on the next successful poll."
 	}
 	s.renderAdmin(w, r, session, notice, "", status)

@@ -9,31 +9,34 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
 )
 
 type resetTestAPI struct {
-	mu       sync.Mutex
-	credits  map[string][]resetCredit
-	restored map[string]bool
-	consumed []string
+	mu         sync.Mutex
+	credits    map[string][]resetCredit
+	redeemedAt map[string]time.Time
+	consumed   []string
 }
 
-func newResetTestAPI(t *testing.T, accounts ...*Account) *resetTestAPI {
+func resetTestHandler(t *testing.T, accounts ...*Account) (*resetTestAPI, http.HandlerFunc) {
 	t.Helper()
 	api := &resetTestAPI{
-		credits:  map[string][]resetCredit{},
-		restored: map[string]bool{},
+		credits:    map[string][]resetCredit{},
+		redeemedAt: map[string]time.Time{},
 	}
 	for _, account := range accounts {
 		_, credits, _ := account.bankedResets()
 		api.credits[account.id()] = credits
 	}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return api, func(w http.ResponseWriter, r *http.Request) {
 		api.mu.Lock()
 		defer api.mu.Unlock()
 		id := r.Header.Get("chatgpt-account-id")
@@ -49,12 +52,12 @@ func newResetTestAPI(t *testing.T, accounts ...*Account) *resetTestAPI {
 				t.Errorf("consume request = %+v", request)
 			}
 			api.consumed = append(api.consumed, request.CreditID)
-			api.restored[id] = true
-			api.credits[id] = nil
+			api.redeemedAt[id] = time.Now()
+			api.credits[id] = slices.DeleteFunc(api.credits[id], func(c resetCredit) bool { return c.ID == request.CreditID })
 			json.NewEncoder(w).Encode(consumeResetCreditResponse{Code: "reset", WindowsReset: 2})
 		case "GET /usage":
 			used := 100.0
-			if api.restored[id] {
+			if at, ok := api.redeemedAt[id]; ok && time.Since(at) >= 3*time.Second {
 				used = 0
 			}
 			json.NewEncoder(w).Encode(map[string]any{
@@ -69,7 +72,13 @@ func newResetTestAPI(t *testing.T, accounts ...*Account) *resetTestAPI {
 			t.Errorf("unexpected reset API request: %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
 		}
-	}))
+	}
+}
+
+func newResetTestAPI(t *testing.T, accounts ...*Account) *resetTestAPI {
+	t.Helper()
+	api, handler := resetTestHandler(t, accounts...)
+	upstream := httptest.NewServer(handler)
 	previous := accountAPIBaseURL
 	accountAPIBaseURL = upstream.URL
 	t.Cleanup(func() {
@@ -120,6 +129,126 @@ func TestNextResetCreditOrdersUndatedCreditsLast(t *testing.T) {
 	if credit, ok := expiringResetCredit(credits, now); ok {
 		t.Fatalf("priority credit = %q, want none", credit.ID)
 	}
+}
+
+func resetWatchServer(t *testing.T, accounts ...*Account) (*server, *resetTestAPI) {
+	t.Helper()
+	api, handler := resetTestHandler(t, accounts...)
+	s := newTestServer(t, accounts)
+	s.client = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		r = r.Clone(r.Context())
+		r.URL.Path = strings.TrimPrefix(r.URL.String(), accountAPIBaseURL)
+		handler(w, r)
+		return w.Result(), nil
+	})}
+	return s, api
+}
+
+func TestWatchUsageRedeemsFiveMinutesBeforeExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		expires := time.Now().Add(8*time.Minute + 15*time.Second)
+		account := testAccount("account", 60)
+		adoptTestResetCredit(account, expires)
+		slow := testAccount("slow", 10)
+		slow.adoptResetCredits(time.Now(), 0, nil)
+		account.usageFetchedAt = time.Now()
+		s, api := resetWatchServer(t, slow, account)
+		transport := s.client.Transport
+		s.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Header.Get("chatgpt-account-id") == "slow" {
+				time.Sleep(80 * time.Second)
+			}
+			return transport.RoundTrip(r)
+		})
+		go s.watchUsage(ctx, 10*time.Minute)
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+		api.assertConsumed(t, "credit-account")
+		if got, want := api.redeemedAt[account.id()], expires.Add(-5*time.Minute); !got.Equal(want) {
+			t.Fatalf("redeemed at %s, want %s", got, want)
+		}
+		if count, _, known := account.bankedResets(); !known || count != 0 || account.routingCandidate().pressure != 0 {
+			t.Fatal("account quota and banked credits did not refresh after redemption")
+		}
+	})
+}
+
+func TestWatchUsageRechecksExpiringCreditsOnStartup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		soon := time.Now().Add(time.Minute)
+		later := time.Now().Add(time.Hour)
+		due := testSpentAccountWithReset("due", soon)
+		stale := testSpentAccountWithReset("stale", soon)
+		paused := testSpentAccountWithReset("paused", soon)
+		paused.Paused = true
+		signedOut := testSpentAccountWithReset("signed-out", soon)
+		signedOut.Reauth = "reauth required"
+		s, api := resetWatchServer(t, paused, signedOut, stale, due)
+		api.credits["stale"] = []resetCredit{{ID: "later", ResetType: "codex_rate_limits", Status: "available", ExpiresAt: &later}}
+		go s.watchUsage(ctx, 10*time.Minute)
+		synctest.Wait()
+		api.assertConsumed(t, "credit-due")
+	})
+}
+
+func TestWatchUsageRedeemsNewlyDiscoveredCredit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		start := time.Now()
+		account := testAccount("account", 30)
+		s, api := resetWatchServer(t, account)
+		expires := start.Add(6 * time.Minute)
+		api.credits["account"] = []resetCredit{{ID: "new", ResetType: "codex_rate_limits", Status: "available", ExpiresAt: &expires}}
+		go s.watchUsage(ctx, 10*time.Minute)
+		time.Sleep(3 * time.Minute)
+		synctest.Wait()
+		api.assertConsumed(t, "new")
+		if got := api.redeemedAt["account"]; !got.Equal(start.Add(2 * time.Minute)) {
+			t.Fatalf("redeemed after %s, want redemption on discovery at 2m", got.Sub(start))
+		}
+	})
+}
+
+func TestAutomaticResetOnlyOncePerAccountAcrossPollsAndRestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		account := testSpentAccountWithReset("account", time.Now().Add(5*time.Minute))
+		_, credits, _ := account.bankedResets()
+		second := credits[0]
+		second.ID = "second"
+		account.adoptResetCredits(time.Now(), 2, append(credits, second))
+		s, api := resetWatchServer(t, account)
+		ctx, cancel := context.WithCancel(t.Context())
+		go s.watchUsage(ctx, time.Minute)
+		time.Sleep(90 * time.Second)
+		cancel()
+		synctest.Wait()
+		api.assertConsumed(t, "credit-account")
+
+		store, err := openStateStore(s.pool.store.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		restarted := resetRecoveryServer()
+		restarted.pool, err = loadPool(store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		restarted.client = s.client
+		ctx, cancel = context.WithCancel(t.Context())
+		defer cancel()
+		restarted.pollAllUsage(ctx)
+		go restarted.watchUsage(ctx, time.Minute)
+		time.Sleep(4 * time.Minute)
+		synctest.Wait()
+		api.assertConsumed(t, "credit-account")
+	})
 }
 
 func TestUsagePollingPreservesResetsWhenPoolIsExhausted(t *testing.T) {

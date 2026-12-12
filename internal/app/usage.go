@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +19,7 @@ var accountAPIBaseURL = "https://chatgpt.com/backend-api/wham"
 const (
 	urgentUsageRefreshInterval   = 2 * time.Minute
 	accountDetailRefreshInterval = time.Hour
+	resetRedemptionLead          = 5 * time.Minute
 )
 
 type usagePayload struct {
@@ -199,22 +202,22 @@ func (s *server) pollUsage(ctx context.Context, account *Account) error {
 	return nil
 }
 
-func (s *server) pollResetCredits(ctx context.Context, account *Account) error {
+func (s *server) pollResetCredits(ctx context.Context, account *Account) ([]resetCredit, error) {
 	resp, err := s.doAccountRequest(ctx, account, http.MethodGet, accountAPIBaseURL+"/rate-limit-reset-credits", nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("reset credits returned %s", resp.Status)
+		return nil, fmt.Errorf("reset credits returned %s", resp.Status)
 	}
 	var payload resetCreditsPayload
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return err
+		return nil, err
 	}
 	fetchedAt := time.Now()
 	account.adoptResetCredits(fetchedAt, payload.AvailableCount, payload.Credits)
-	return nil
+	return payload.Credits, nil
 }
 
 func (s *server) doAccountRequest(ctx context.Context, account *Account, method, endpoint string, body []byte) (*http.Response, error) {
@@ -259,7 +262,7 @@ func nextResetCredit(credits []resetCredit, now time.Time, lead time.Duration) (
 	var next resetCredit
 	found := false
 	for _, credit := range credits {
-		if !credit.available() {
+		if credit.ID == "" || !credit.available() {
 			continue
 		}
 		if credit.ExpiresAt != nil && !credit.ExpiresAt.After(now) {
@@ -284,25 +287,25 @@ func expiringResetCredit(credits []resetCredit, now time.Time) (resetCredit, boo
 	return nextResetCredit(credits, now, resetPriorityLead)
 }
 
-func (s *server) consumeResetCredit(ctx context.Context, account *Account, choose func([]resetCredit) (resetCredit, bool)) (consumeResetCreditResponse, string, error) {
-	resp, err := s.doAccountRequest(ctx, account, http.MethodGet, accountAPIBaseURL+"/rate-limit-reset-credits", nil)
+func (s *server) consumeResetCredit(ctx context.Context, account *Account, requestedID string) (consumeResetCreditResponse, string, error) {
+	credits, err := s.pollResetCredits(ctx, account)
 	if err != nil {
 		return consumeResetCreditResponse{}, "", err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		return consumeResetCreditResponse{}, "", fmt.Errorf("reset credits returned %s", resp.Status)
+	now := time.Now()
+	var interval time.Duration
+	if requestedID == "" {
+		interval = resetRedemptionLead
+	} else {
+		credits = slices.DeleteFunc(credits, func(c resetCredit) bool { return c.ID != requestedID })
 	}
-
-	var payload resetCreditsPayload
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return consumeResetCreditResponse{}, "", err
-	}
-	fetchedAt := time.Now()
-	account.adoptResetCredits(fetchedAt, payload.AvailableCount, payload.Credits)
-	credit, ok := choose(payload.Credits)
+	credit, ok := nextResetCredit(credits, now, interval)
 	if !ok {
 		return consumeResetCreditResponse{}, "", nil
+	}
+	claimed, err := s.pool.store.raw.ClaimReset(ctx, account.id(), now, interval)
+	if err != nil || !claimed {
+		return consumeResetCreditResponse{}, "", err
 	}
 
 	body, err := json.Marshal(consumeResetCreditRequest{
@@ -312,7 +315,7 @@ func (s *server) consumeResetCredit(ctx context.Context, account *Account, choos
 	if err != nil {
 		return consumeResetCreditResponse{}, credit.ID, err
 	}
-	resp, err = s.doAccountRequest(ctx, account, http.MethodPost, accountAPIBaseURL+"/rate-limit-reset-credits/consume", body)
+	resp, err := s.doAccountRequest(ctx, account, http.MethodPost, accountAPIBaseURL+"/rate-limit-reset-credits/consume", body)
 	if err != nil {
 		return consumeResetCreditResponse{}, credit.ID, err
 	}
@@ -330,6 +333,46 @@ func (s *server) consumeResetCredit(ctx context.Context, account *Account, choos
 		return result, credit.ID, nil
 	default:
 		return consumeResetCreditResponse{}, credit.ID, fmt.Errorf("reset credit consume returned code %q", result.Code)
+	}
+}
+
+func (s *server) refreshAfterReset(ctx context.Context, account *Account, code string) error {
+	if code == "reset" {
+		timer := time.NewTimer(3 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	usageErr := s.pollUsage(ctx, account)
+	_, creditsErr := s.pollResetCredits(ctx, account)
+	return errors.Join(usageErr, creditsErr)
+}
+
+func (s *server) redeemExpiringReset(ctx context.Context, account *Account) {
+	if !account.resetMu.TryLock() {
+		return
+	}
+	defer account.resetMu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	id := account.id()
+	result, selected, err := s.consumeResetCredit(ctx, account, "")
+	if err != nil {
+		s.log.Warn("automatic reset failed", "account", id, "error", err)
+		s.stats.note("automatic reset failed", id, err.Error())
+		return
+	}
+	if selected == "" {
+		return
+	}
+	s.log.Info("automatic reset", "account", id, "outcome", result.Code, "windows_reset", result.WindowsReset)
+	s.stats.note("automatic reset", id, result.Code)
+	if err := s.refreshAfterReset(ctx, account, result.Code); err != nil {
+		s.log.Warn("refresh after automatic reset failed", "account", id, "error", err)
+		s.stats.note("refresh after automatic reset failed", id, err.Error())
 	}
 }
 
@@ -427,7 +470,8 @@ func (s *server) pollAccountData(ctx context.Context, every time.Duration, force
 			_, resetCreditsDue = account.pollsDue(time.Now(), every)
 		}
 		if !poll(resetCreditsDue, "reset credits", func() error {
-			return s.pollResetCredits(ctx, account)
+			_, err := s.pollResetCredits(ctx, account)
+			return err
 		}) {
 			return
 		}
@@ -439,6 +483,8 @@ func (s *server) watchUsage(ctx context.Context, every time.Duration) {
 		return
 	}
 
+	polled := make(chan struct{}, 1)
+	go s.watchExpiringResets(ctx, polled)
 	ticker := time.NewTicker(min(every, urgentUsageRefreshInterval))
 	defer ticker.Stop()
 	for {
@@ -447,6 +493,43 @@ func (s *server) watchUsage(ctx context.Context, every time.Duration) {
 			return
 		case <-ticker.C:
 			s.pollDueUsage(ctx, every)
+			select {
+			case polled <- struct{}{}:
+			default:
+			}
+		}
+	}
+}
+
+func (s *server) watchExpiringResets(ctx context.Context, polled <-chan struct{}) {
+	for ctx.Err() == nil {
+		var next time.Time
+		for _, account := range s.pool.all() {
+			if account.paused() || account.needsReauth() {
+				continue
+			}
+			_, credits, _ := account.bankedResets()
+			now := time.Now()
+			if _, due := nextResetCredit(credits, now, resetRedemptionLead); due {
+				go s.redeemExpiringReset(ctx, account)
+			}
+			credit, ok := nextResetCredit(credits, now.Add(resetRedemptionLead), 0)
+			if ok && credit.ExpiresAt != nil {
+				due := credit.ExpiresAt.Add(-resetRedemptionLead)
+				if next.IsZero() || due.Before(next) {
+					next = due
+				}
+			}
+		}
+		var resetDue <-chan time.Time
+		if !next.IsZero() {
+			resetDue = time.After(time.Until(next))
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-resetDue:
+		case <-polled:
 		}
 	}
 }
