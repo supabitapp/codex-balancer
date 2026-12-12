@@ -36,6 +36,12 @@ func (s *Store) migrateAccountCredits() error {
 	return tx.Commit()
 }
 
+func (s *Store) LastResetAttempt(ctx context.Context, accountID string) (time.Time, error) {
+	var at int64
+	err := s.db.QueryRowContext(ctx, `SELECT last_reset_attempt_ns FROM accounts WHERE account_id = ?`, accountID).Scan(&at)
+	return decodeTime(at), err
+}
+
 func (s *Store) ClaimReset(ctx context.Context, accountID string, now time.Time, automaticInterval time.Duration) (bool, error) {
 	result, err := s.db.ExecContext(ctx, `UPDATE accounts SET last_reset_attempt_ns = ?
 		WHERE account_id = ? AND (? OR (paused = 0 AND reauth = '' AND last_reset_attempt_ns <= ?))`,

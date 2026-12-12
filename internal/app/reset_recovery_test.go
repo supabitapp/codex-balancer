@@ -224,6 +224,28 @@ func TestWatchUsageRedeemsNewlyDiscoveredCredit(t *testing.T) {
 	})
 }
 
+func TestAutomaticResetWaitsFiveMinutesAfterManualRedemption(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		start := time.Now()
+		account := testSpentAccountWithReset("account", start.Add(6*time.Minute))
+		s, api := resetWatchServer(t, account)
+		api.credits["account"] = append(api.credits["account"], resetCredit{ID: "manual", ResetType: "codex_rate_limits", Status: "available"})
+		s.startUsagePolling(ctx, 10*time.Minute)
+		time.Sleep(30 * time.Second)
+		if _, _, err := s.consumeResetCredit(ctx, account, "manual"); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(6 * time.Minute)
+		synctest.Wait()
+		api.assertConsumed(t, "manual", "credit-account")
+		if elapsed := api.redeemedAt["account"].Sub(start); elapsed != 5*time.Minute+30*time.Second {
+			t.Fatalf("automatic redemption after %s, want 5m30s", elapsed)
+		}
+	})
+}
+
 func TestFailedAutomaticResetLeavesManualRedemptionAvailable(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())

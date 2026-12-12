@@ -511,15 +511,25 @@ func (s *server) watchExpiringResets(ctx context.Context, polled <-chan struct{}
 			}
 			_, credits, _ := account.bankedResets()
 			now := time.Now()
-			if _, due := nextResetCredit(credits, now, resetRedemptionLead); due {
-				go s.redeemExpiringReset(ctx, account)
+			credit, ok := nextResetCredit(credits, now, 0)
+			if !ok || credit.ExpiresAt == nil {
+				continue
 			}
-			credit, ok := nextResetCredit(credits, now.Add(resetRedemptionLead), 0)
-			if ok && credit.ExpiresAt != nil {
-				due := credit.ExpiresAt.Add(-resetRedemptionLead)
-				if next.IsZero() || due.Before(next) {
-					next = due
+			due := credit.ExpiresAt.Add(-resetRedemptionLead)
+			if !due.After(now) {
+				last, err := s.pool.store.raw.LastResetAttempt(ctx, account.id())
+				if err != nil {
+					s.log.Warn("could not check last reset", "account", account.id(), "error", err)
+					continue
 				}
+				due = last.Add(resetRedemptionLead)
+				if !due.After(now) {
+					go s.redeemExpiringReset(ctx, account)
+					continue
+				}
+			}
+			if next.IsZero() || due.Before(next) {
+				next = due
 			}
 		}
 		var resetDue <-chan time.Time
