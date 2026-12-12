@@ -156,7 +156,20 @@ precedence over the credit owner's affinity. The upstream handles credit
 billing. A usage-limit or `credit_balance_exhausted` rejection blocks further
 credit fallback on that account until the next successful usage poll. Default
 rate-limit events update the observed balance without exposing it to clients.
-Banked quota-reset credits are redeemed manually through the admin Reset action.
+
+With usage polling enabled, the server schedules each account's earliest banked
+reset for five minutes before the credit expires. If the server discovers the
+credit during those final five minutes, it tries immediately. It checks the
+upstream credit list again before redemption and skips expired or undated
+credits, paused accounts, and accounts that need reauthentication. Running out
+of quota does not trigger a reset.
+
+Before sending a redemption, the server records the attempt in SQLite.
+For five minutes after a manual or automatic attempt, all servers sharing that
+database skip automatic redemption for the account. This protects other credits
+even if the server restarts or the upstream response is lost. A failed request
+can therefore leave a credit unused. The admin Reset action remains available
+for explicit redemption.
 
 For an identified route, a handshake leaves the last-used timestamp unchanged.
 `response.created` updates it. An anonymous socket has no thread or session

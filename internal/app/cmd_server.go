@@ -65,7 +65,7 @@ func serverCmd(args []string) (resultErr error) {
 	otelTracing := fs.Bool("otel", false, "export OpenTelemetry traces using OTLP HTTP environment settings")
 	plain := fs.Bool("no-tui", false, "show logs on stderr instead of the dashboard")
 	logPath := fs.String("log-file", defaultLogPath(), "log file; empty disables file logging")
-	poll := fs.Duration("poll", 10*time.Minute, "how often to refresh account limits; 0 turns it off")
+	poll := fs.Duration("poll", 10*time.Minute, "how often to refresh account limits; 0 disables polling and automatic reset redemption")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -199,10 +199,9 @@ func serverCmd(args []string) (resultErr error) {
 	defer listener.Close()
 
 	log.Info("loading initial account quotas", "accounts", pool.count())
-	srv.pollAllUsage(ctx)
+	srv.startUsagePolling(ctx, *poll)
 	log.Info("initial account quota refresh complete", "accounts", pool.count())
 
-	go srv.watchUsage(ctx, *poll)
 	go srv.watchModels(ctx)
 	go srv.watchPriceCatalog(ctx)
 
