@@ -434,7 +434,7 @@ func (s *server) adminRefreshAccount(w http.ResponseWriter, r *http.Request, ses
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	usageErr := s.pollUsage(ctx, account)
-	_, creditsErr := s.pollResetCredits(ctx, account)
+	creditsErr := s.pollResetCredits(ctx, account)
 	notice, status := "Quota and banked credits refreshed for "+label(account)+".", http.StatusOK
 	if usageErr != nil || creditsErr != nil {
 		s.log.Warn("admin account refresh failed", "account", account.id(), "usage_error", usageErr, "credits_error", creditsErr)
@@ -442,6 +442,23 @@ func (s *server) adminRefreshAccount(w http.ResponseWriter, r *http.Request, ses
 	}
 	s.stats.note("admin account refresh", account.id(), notice)
 	s.renderAdmin(w, r, session, notice, "", status)
+}
+
+func (s *server) redeemManualReset(ctx context.Context, account *Account, creditID string) (consumeResetCreditResponse, error) {
+	credits, err := s.fetchResetCredits(ctx, account)
+	if err != nil {
+		return consumeResetCreditResponse{}, err
+	}
+	now := time.Now()
+	for _, credit := range credits {
+		if credit.ID == creditID && credit.available() && (credit.ExpiresAt == nil || credit.ExpiresAt.After(now)) {
+			if err := s.pool.store.raw.RecordManualReset(ctx, account.id(), now); err != nil {
+				return consumeResetCreditResponse{}, err
+			}
+			return s.redeemResetCredit(ctx, account, creditID)
+		}
+	}
+	return consumeResetCreditResponse{Code: "no_credit"}, nil
 }
 
 func (s *server) adminBankedReset(w http.ResponseWriter, r *http.Request, session adminSession, account *Account) {
@@ -454,7 +471,7 @@ func (s *server) adminBankedReset(w http.ResponseWriter, r *http.Request, sessio
 	defer account.resetMu.Unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	result, selected, err := s.consumeResetCredit(ctx, account, creditID)
+	result, err := s.redeemManualReset(ctx, account, creditID)
 	if err != nil {
 		s.log.Warn("admin banked reset failed", "account", account.id(), "error", err)
 		s.renderAdmin(w, r, session, "Could not confirm the banked reset. Refresh before trying again.", "", http.StatusBadGateway)
@@ -462,7 +479,7 @@ func (s *server) adminBankedReset(w http.ResponseWriter, r *http.Request, sessio
 	}
 	notice, status := "Banked reset applied.", http.StatusOK
 	switch {
-	case selected == "", result.Code == "no_credit", result.Code == "already_redeemed":
+	case result.Code == "no_credit", result.Code == "already_redeemed":
 		notice, status = "That banked reset is no longer available.", http.StatusConflict
 	case result.Code == "nothing_to_reset":
 		notice = "The account has no rate limits to reset."

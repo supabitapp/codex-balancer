@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +19,7 @@ const (
 	urgentUsageRefreshInterval   = 2 * time.Minute
 	accountDetailRefreshInterval = time.Hour
 	resetRedemptionLead          = 5 * time.Minute
+	automaticResetCooldown       = 5 * time.Minute
 )
 
 type usagePayload struct {
@@ -133,7 +133,7 @@ type resetCredit struct {
 }
 
 func (c resetCredit) available() bool {
-	return c.ResetType == "codex_rate_limits" && c.Status == "available"
+	return c.ID != "" && c.ResetType == "codex_rate_limits" && c.Status == "available"
 }
 
 type consumeResetCreditRequest struct {
@@ -190,7 +190,22 @@ func (s *server) pollUsage(ctx context.Context, account *Account) error {
 	return nil
 }
 
-func (s *server) pollResetCredits(ctx context.Context, account *Account) ([]resetCredit, error) {
+func (s *server) wakeResetWatcher() {
+	select {
+	case s.resetUpdates <- struct{}{}:
+	default:
+	}
+}
+
+func (s *server) pollResetCredits(ctx context.Context, account *Account) error {
+	_, err := s.fetchResetCredits(ctx, account)
+	if err == nil {
+		s.wakeResetWatcher()
+	}
+	return err
+}
+
+func (s *server) fetchResetCredits(ctx context.Context, account *Account) ([]resetCredit, error) {
 	started := time.Now()
 	resp, err := s.doAccountRequest(ctx, account, http.MethodGet, accountAPIBaseURL+"/rate-limit-reset-credits", nil)
 	if err != nil {
@@ -250,7 +265,7 @@ func nextResetCredit(credits []resetCredit, now time.Time, lead time.Duration) (
 	var next resetCredit
 	found := false
 	for _, credit := range credits {
-		if credit.ID == "" || !credit.available() {
+		if !credit.available() {
 			continue
 		}
 		if credit.ExpiresAt != nil && !credit.ExpiresAt.After(now) {
@@ -275,52 +290,33 @@ func expiringResetCredit(credits []resetCredit, now time.Time) (resetCredit, boo
 	return nextResetCredit(credits, now, resetPriorityLead)
 }
 
-func (s *server) consumeResetCredit(ctx context.Context, account *Account, requestedID string) (consumeResetCreditResponse, string, error) {
-	credits, err := s.pollResetCredits(ctx, account)
-	if err != nil {
-		return consumeResetCreditResponse{}, "", err
-	}
-	now := time.Now()
-	var interval time.Duration
-	if requestedID == "" {
-		interval = resetRedemptionLead
-	} else {
-		credits = slices.DeleteFunc(credits, func(c resetCredit) bool { return c.ID != requestedID })
-	}
-	credit, ok := nextResetCredit(credits, now, interval)
-	if !ok {
-		return consumeResetCreditResponse{}, "", nil
-	}
-	claimed, err := s.pool.store.raw.ClaimReset(ctx, account.id(), now, interval)
-	if err != nil || !claimed {
-		return consumeResetCreditResponse{}, "", err
-	}
-
+func (s *server) redeemResetCredit(ctx context.Context, account *Account, creditID string) (consumeResetCreditResponse, error) {
+	s.wakeResetWatcher()
 	body, err := json.Marshal(consumeResetCreditRequest{
-		RedeemRequestID: credit.ID,
-		CreditID:        credit.ID,
+		RedeemRequestID: creditID,
+		CreditID:        creditID,
 	})
 	if err != nil {
-		return consumeResetCreditResponse{}, credit.ID, err
+		return consumeResetCreditResponse{}, err
 	}
 	resp, err := s.doAccountRequest(ctx, account, http.MethodPost, accountAPIBaseURL+"/rate-limit-reset-credits/consume", body)
 	if err != nil {
-		return consumeResetCreditResponse{}, credit.ID, err
+		return consumeResetCreditResponse{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		return consumeResetCreditResponse{}, credit.ID, fmt.Errorf("reset credit consume returned %s", resp.Status)
+		return consumeResetCreditResponse{}, fmt.Errorf("reset credit consume returned %s", resp.Status)
 	}
 
 	var result consumeResetCreditResponse
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return consumeResetCreditResponse{}, credit.ID, err
+		return consumeResetCreditResponse{}, err
 	}
 	switch result.Code {
 	case "reset", "nothing_to_reset", "no_credit", "already_redeemed":
-		return result, credit.ID, nil
+		return result, nil
 	default:
-		return consumeResetCreditResponse{}, credit.ID, fmt.Errorf("reset credit consume returned code %q", result.Code)
+		return consumeResetCreditResponse{}, fmt.Errorf("reset credit consume returned code %q", result.Code)
 	}
 }
 
@@ -335,7 +331,7 @@ func (s *server) refreshAfterReset(ctx context.Context, account *Account, code s
 		}
 	}
 	usageErr := s.pollUsage(ctx, account)
-	_, creditsErr := s.pollResetCredits(ctx, account)
+	creditsErr := s.pollResetCredits(ctx, account)
 	return errors.Join(usageErr, creditsErr)
 }
 
@@ -347,13 +343,32 @@ func (s *server) redeemExpiringReset(ctx context.Context, account *Account) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	id := account.id()
-	result, selected, err := s.consumeResetCredit(ctx, account, "")
-	if err != nil {
+	fail := func(err error) {
 		s.log.Warn("automatic reset failed", "account", id, "error", err)
 		s.stats.note("automatic reset failed", id, err.Error())
+	}
+	credits, err := s.fetchResetCredits(ctx, account)
+	if err != nil {
+		fail(err)
 		return
 	}
-	if selected == "" {
+	now := time.Now()
+	credit, ok := nextResetCredit(credits, now, resetRedemptionLead)
+	if !ok {
+		s.wakeResetWatcher()
+		return
+	}
+	claimed, err := s.pool.store.raw.ClaimAutomaticReset(ctx, id, now, automaticResetCooldown)
+	if err != nil {
+		fail(err)
+		return
+	}
+	if !claimed {
+		return
+	}
+	result, err := s.redeemResetCredit(ctx, account, credit.ID)
+	if err != nil {
+		fail(err)
 		return
 	}
 	s.log.Info("automatic reset", "account", id, "outcome", result.Code, "windows_reset", result.WindowsReset)
@@ -432,7 +447,7 @@ func (a *Account) pollsDue(now time.Time, every time.Duration) (usage, resetCred
 	return usage, resetCredits
 }
 
-func (s *server) pollAccountData(ctx context.Context, every time.Duration, polled chan<- struct{}) {
+func (s *server) pollAccountData(ctx context.Context, every time.Duration) {
 	force := every == 0
 	for _, account := range s.pool.all() {
 		if account.needsReauth() {
@@ -462,14 +477,7 @@ func (s *server) pollAccountData(ctx context.Context, every time.Duration, polle
 			_, resetCreditsDue = account.pollsDue(time.Now(), every)
 		}
 		if !poll(resetCreditsDue, "reset credits", func() error {
-			credits, err := s.pollResetCredits(ctx, account)
-			if len(credits) > 0 {
-				select {
-				case polled <- struct{}{}:
-				default:
-				}
-			}
-			return err
+			return s.pollResetCredits(ctx, account)
 		}) {
 			return
 		}
@@ -477,13 +485,14 @@ func (s *server) pollAccountData(ctx context.Context, every time.Duration, polle
 }
 
 func (s *server) startUsagePolling(ctx context.Context, every time.Duration) {
+	if every > 0 {
+		s.resetUpdates = make(chan struct{}, 1)
+		go s.watchExpiringResets(ctx)
+	}
+	s.pollAccountData(ctx, 0)
 	if every <= 0 {
-		s.pollAccountData(ctx, 0, nil)
 		return
 	}
-	polled := make(chan struct{}, 1)
-	go s.watchExpiringResets(ctx, polled)
-	s.pollAccountData(ctx, 0, polled)
 	go func() {
 		ticker := time.NewTicker(min(every, urgentUsageRefreshInterval))
 		defer ticker.Stop()
@@ -492,17 +501,14 @@ func (s *server) startUsagePolling(ctx context.Context, every time.Duration) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				s.pollAccountData(ctx, every, polled)
-				select {
-				case polled <- struct{}{}:
-				default:
-				}
+				s.pollAccountData(ctx, every)
+				s.wakeResetWatcher()
 			}
 		}
 	}()
 }
 
-func (s *server) watchExpiringResets(ctx context.Context, polled <-chan struct{}) {
+func (s *server) watchExpiringResets(ctx context.Context) {
 	for ctx.Err() == nil {
 		var next time.Time
 		for _, account := range s.pool.all() {
@@ -522,11 +528,11 @@ func (s *server) watchExpiringResets(ctx context.Context, polled <-chan struct{}
 					s.log.Warn("could not check last reset", "account", account.id(), "error", err)
 					continue
 				}
-				due = last.Add(resetRedemptionLead)
-				if !due.After(now) {
-					go s.redeemExpiringReset(ctx, account)
-					continue
-				}
+				due = last.Add(automaticResetCooldown)
+			}
+			if !due.After(now) {
+				go s.redeemExpiringReset(ctx, account)
+				continue
 			}
 			if next.IsZero() || due.Before(next) {
 				next = due
@@ -540,7 +546,7 @@ func (s *server) watchExpiringResets(ctx context.Context, polled <-chan struct{}
 		case <-ctx.Done():
 			return
 		case <-resetDue:
-		case <-polled:
+		case <-s.resetUpdates:
 		}
 	}
 }

@@ -56,6 +56,7 @@ type server struct {
 	countries        countryResolver
 	dashboardStreams atomic.Int64
 	dashboardUpdates dashboardBroadcaster
+	resetUpdates     chan struct{}
 	routeOwnership   contextMutex
 	refreshes        refreshOperations
 	routeClaims      routeClaimRegistry

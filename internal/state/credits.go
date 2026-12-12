@@ -39,10 +39,22 @@ func (s *Store) LastResetAttempt(ctx context.Context, accountID string) (time.Ti
 	return decodeTime(at), err
 }
 
-func (s *Store) ClaimReset(ctx context.Context, accountID string, now time.Time, automaticInterval time.Duration) (bool, error) {
+func (s *Store) RecordManualReset(ctx context.Context, accountID string, now time.Time) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE accounts SET last_reset_attempt_ns = ? WHERE account_id = ?`, encodeTime(now), accountID)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
+	return err
+}
+
+func (s *Store) ClaimAutomaticReset(ctx context.Context, accountID string, now time.Time, cooldown time.Duration) (bool, error) {
 	result, err := s.db.ExecContext(ctx, `UPDATE accounts SET last_reset_attempt_ns = ?
-		WHERE account_id = ? AND (? OR (paused = 0 AND reauth = '' AND last_reset_attempt_ns <= ?))`,
-		encodeTime(now), accountID, automaticInterval == 0, encodeTime(now.Add(-automaticInterval)))
+		WHERE account_id = ? AND paused = 0 AND reauth = '' AND last_reset_attempt_ns <= ?`,
+		encodeTime(now), accountID, encodeTime(now.Add(-cooldown)))
 	if err != nil {
 		return false, err
 	}

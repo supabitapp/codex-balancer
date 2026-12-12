@@ -401,7 +401,7 @@ func TestPollAllUsageRefreshesResetCreditsWithoutConsuming(t *testing.T) {
 		client: upstream.Client(),
 		log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
-	s.pollAccountData(context.Background(), 0, nil)
+	s.pollAccountData(context.Background(), 0)
 
 	wantCalls := []string{
 		"GET /usage",
@@ -434,7 +434,7 @@ func TestPollAllUsageSkipsAccountsNeedingReauth(t *testing.T) {
 		log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 
-	s.pollAccountData(context.Background(), 0, nil)
+	s.pollAccountData(context.Background(), 0)
 
 	if requests != 0 {
 		t.Fatalf("requests = %d, want 0", requests)
@@ -484,7 +484,7 @@ func TestUsageIsFetchedAgainAfterRestart(t *testing.T) {
 		client: upstream.Client(),
 		log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
-	s.pollAccountData(context.Background(), 0, nil)
+	s.pollAccountData(context.Background(), 0)
 	if requests != 2 {
 		t.Fatalf("requests = %d, want 2", requests)
 	}
@@ -514,7 +514,7 @@ func TestUsageIsFetchedAgainAfterRestart(t *testing.T) {
 		client: upstream.Client(),
 		log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
-	restarted.pollAccountData(context.Background(), 10*time.Minute, nil)
+	restarted.pollAccountData(context.Background(), 10*time.Minute)
 	if requests != 4 {
 		t.Fatalf("restart requests = %d, want 4", requests)
 	}

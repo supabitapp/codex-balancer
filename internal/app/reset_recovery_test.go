@@ -145,7 +145,7 @@ func resetWatchServer(t *testing.T, accounts ...*Account) (*server, *resetTestAP
 	return s, api
 }
 
-func TestWatchUsageRedeemsFiveMinutesBeforeExpiry(t *testing.T) {
+func TestAutomaticResetIgnoresStaleUsageAcrossFiveMinuteDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -162,7 +162,7 @@ func TestWatchUsageRedeemsFiveMinutesBeforeExpiry(t *testing.T) {
 			return resp, err
 		})
 		s.startUsagePolling(ctx, 10*time.Minute)
-		time.Sleep(5 * time.Minute)
+		time.Sleep(3*time.Minute + 30*time.Second)
 		synctest.Wait()
 		api.assertConsumed(t, "credit-account")
 		if got, want := api.redeemedAt[account.id()], expires.Add(-5*time.Minute); !got.Equal(want) {
@@ -174,7 +174,7 @@ func TestWatchUsageRedeemsFiveMinutesBeforeExpiry(t *testing.T) {
 	})
 }
 
-func TestWatchUsageRechecksExpiringCreditsOnStartup(t *testing.T) {
+func TestAutomaticResetRechecksExpiringCreditsOnStartup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -194,7 +194,7 @@ func TestWatchUsageRechecksExpiringCreditsOnStartup(t *testing.T) {
 	})
 }
 
-func TestWatchUsageRedeemsNewlyDiscoveredCredit(t *testing.T) {
+func TestAutomaticResetOnCreditDiscoveryDuringSlowPoll(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -224,6 +224,38 @@ func TestWatchUsageRedeemsNewlyDiscoveredCredit(t *testing.T) {
 	})
 }
 
+func TestAutomaticResetOnOutOfBandCreditRefresh(t *testing.T) {
+	for _, interval := range []time.Duration{0, 10 * time.Minute} {
+		t.Run(interval.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				account := testAccount("account", 30)
+				s, api := resetWatchServer(t, account)
+				s.startUsagePolling(ctx, interval)
+				time.Sleep(30 * time.Second)
+				expires := time.Now().Add(time.Minute)
+				api.mu.Lock()
+				api.credits["account"] = []resetCredit{
+					{ID: "undated", ResetType: "codex_rate_limits", Status: "available"},
+					{ID: "new", ResetType: "codex_rate_limits", Status: "available", ExpiresAt: &expires},
+				}
+				api.mu.Unlock()
+				if err := s.pollResetCredits(ctx, account); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(4 * time.Second)
+				synctest.Wait()
+				if interval == 0 {
+					api.assertConsumed(t)
+				} else {
+					api.assertConsumed(t, "new")
+				}
+			})
+		})
+	}
+}
+
 func TestAutomaticResetWaitsFiveMinutesAfterManualRedemption(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -234,7 +266,7 @@ func TestAutomaticResetWaitsFiveMinutesAfterManualRedemption(t *testing.T) {
 		api.credits["account"] = append(api.credits["account"], resetCredit{ID: "manual", ResetType: "codex_rate_limits", Status: "available"})
 		s.startUsagePolling(ctx, 10*time.Minute)
 		time.Sleep(30 * time.Second)
-		if _, _, err := s.consumeResetCredit(ctx, account, "manual"); err != nil {
+		if _, err := s.redeemManualReset(ctx, account, "manual"); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(6 * time.Minute)
@@ -269,7 +301,7 @@ func TestFailedAutomaticResetLeavesManualRedemptionAvailable(t *testing.T) {
 		if attempts != 1 {
 			t.Fatalf("automatic attempts after an uncertain response = %d, want 1", attempts)
 		}
-		result, _, err := s.consumeResetCredit(ctx, account, "credit-account")
+		result, err := s.redeemManualReset(ctx, account, "credit-account")
 		if err != nil || result.Code != "reset" {
 			t.Fatalf("manual redemption = %+v, %v", result, err)
 		}
@@ -325,9 +357,9 @@ func TestUsagePollingPreservesResetsWhenPoolIsExhausted(t *testing.T) {
 			api := newResetTestAPI(t, later, soon)
 			s := resetRecoveryServer(later, soon)
 			if force {
-				s.pollAccountData(context.Background(), 0, nil)
+				s.pollAccountData(context.Background(), 0)
 			} else {
-				s.pollAccountData(context.Background(), time.Minute, nil)
+				s.pollAccountData(context.Background(), time.Minute)
 			}
 			api.assertConsumed(t)
 			if got := s.pool.route(nil, nil).account; got != nil {
