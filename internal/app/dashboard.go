@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -786,19 +787,26 @@ func dashboardThreadModel(thread ThreadSnapshot) (string, string) {
 	}
 	models := make([]string, len(thread.models))
 	for index, model := range thread.models {
-		models[index] = model.name
-		if len(model.efforts) > 0 {
-			models[index] += " " + strings.Join(model.efforts, ", ")
-		}
+		models[index] = dashboardModel(model.name, model.efforts...)
 	}
 	return "mixed", strings.Join(models, "\n")
 }
 
-func dashboardModel(model, effort string) string {
-	if effort == "" {
+func dashboardModel(model string, efforts ...string) string {
+	var labels []string
+	for _, effort := range efforts {
+		// Codex sends "disabled" for Persistent in both requests and configuration updates.
+		if effort == "disabled" && (model == "gpt-6.3-astra" || strings.HasPrefix(model, "gpt-6.3-astra-")) {
+			effort = "persistent"
+		}
+		if effort != "" && !slices.Contains(labels, effort) {
+			labels = append(labels, effort)
+		}
+	}
+	if len(labels) == 0 {
 		return model
 	}
-	return model + " " + effort
+	return model + " " + strings.Join(labels, ", ")
 }
 
 func dashboardThreadInfo(metadata turnMetadata) string {

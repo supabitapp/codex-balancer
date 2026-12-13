@@ -962,12 +962,30 @@ func TestDashboardRoutingShowsMixedModels(t *testing.T) {
 	}
 }
 
+func TestDashboardMixedModelsShowPersistentEffort(t *testing.T) {
+	thread := ThreadSnapshot{models: []threadModel{
+		{name: "gpt-6.3-astra", efforts: []string{"high", "disabled", "persistent"}},
+		{name: "gpt-5.6-sol", efforts: []string{"low"}},
+	}}
+	model, info := dashboardThreadModel(thread)
+	if model != "mixed" || info != "gpt-6.3-astra high, persistent\ngpt-5.6-sol low" {
+		t.Fatalf("mixed model = %q with info %q", model, info)
+	}
+	if got := thread.models[0].efforts[1]; got != "disabled" {
+		t.Fatalf("dashboard changed the recorded effort to %q", got)
+	}
+}
+
 func TestDashboardModel(t *testing.T) {
 	for _, test := range []struct {
 		model  string
 		effort string
 		want   string
 	}{
+		{"gpt-6.3-astra", "disabled", "gpt-6.3-astra persistent"},
+		{"gpt-6.3-astra-2026-12-10", "disabled", "gpt-6.3-astra-2026-12-10 persistent"},
+		{"gpt-6.3-astra", "max", "gpt-6.3-astra max"},
+		{"gpt-5.6-sol", "disabled", "gpt-5.6-sol disabled"},
 		{"gpt-5.6-sol", "xhigh", "gpt-5.6-sol xhigh"},
 		{"gpt-5.6-terra", "medium", "gpt-5.6-terra medium"},
 		{"gpt-5.6-luna", "low", "gpt-5.6-luna low"},
