@@ -89,7 +89,7 @@ func (c *modelCatalog) allowedAccounts(accounts []*Account, model, serviceTier s
 	for _, account := range accounts {
 		id := account.id()
 		candidate := account.routingCandidate()
-		if (candidate.available(now) || candidate.creditAvailable(now)) && c.accounts[id] == nil {
+		if candidate.routable(now) && c.accounts[id] == nil {
 			return nil
 		}
 		entry := matchingModelEntry(c.accounts[id], model)

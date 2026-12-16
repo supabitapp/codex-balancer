@@ -170,3 +170,31 @@ func TestWebSocketReplacementRejectsTurnStateHeaderBeforeUpstreamHandshake(t *te
 		t.Fatalf("connections = %s", got)
 	}
 }
+
+func TestWebSocketUsageRetryMovesToCreditFallback(t *testing.T) {
+	upstream := newWebSocketUpstream(t, func(account string, conn *websocket.Conn, _ websocketEnvelope) {
+		if account == "account-a" {
+			writeWebSocketEvent(t, conn, map[string]any{"type": "error", "error": map[string]any{"code": "usage_limit_reached"}})
+			return
+		}
+		writeWebSocketEvent(t, conn, map[string]any{"type": "response.created"})
+		writeWebSocketEvent(t, conn, map[string]any{"type": "response.completed"})
+	})
+	defer upstream.Close()
+	a, b := testAccount("account-a", 0), testAccountWithCredits("account-b")
+	_, proxy := newWebSocketProxy(t, upstream.URL, []*Account{a, b})
+	headers := codexWebSocketHeaders("session", "thread")
+	first, _ := dialWebSocket(t, proxy.URL, headers)
+	defer first.CloseNow()
+	writeWebSocketEvent(t, first, map[string]any{"type": "response.create", "input": []any{}})
+	if failure := readWebSocketFailure(t, first, "usage_limit_reached"); !failure.Retryable {
+		t.Fatalf("failure = %+v, want a retryable reconnect signal while credits remain", failure)
+	}
+	readCloseStatus(t, first, websocket.StatusServiceRestart)
+	replay, _ := dialWebSocket(t, proxy.URL, headers)
+	defer replay.CloseNow()
+	completeWebSocketTurn(t, replay, map[string]any{"type": "response.create", "input": []any{}})
+	if got := fmt.Sprint(upstream.RequestAccounts()); got != "[account-a account-b]" {
+		t.Fatalf("requests = %s", got)
+	}
+}

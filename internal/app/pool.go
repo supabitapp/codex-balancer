@@ -342,9 +342,13 @@ func (c routingCandidate) available(now time.Time) bool {
 	return c.includedRouting() && !c.paused && c.reauth == "" && !c.spent && !c.weeklyExhausted() && c.quotaKnown() && now.After(c.cooldown)
 }
 
+func (c routingCandidate) routable(now time.Time) bool {
+	return c.available(now) || c.creditAvailable(now)
+}
+
 func (c routingCandidate) availableAfterCooldown(now time.Time) bool {
 	c.cooldown = time.Time{}
-	return c.available(now) || c.creditAvailable(now)
+	return c.routable(now)
 }
 
 func (c routingCandidate) status(now time.Time) accountStatus {

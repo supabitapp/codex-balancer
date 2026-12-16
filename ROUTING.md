@@ -454,8 +454,9 @@ less, because adding `service_tier` to a request makes it slightly larger.
 - For a usage limit, mark the account spent. If the socket has a thread or
   session identity, exactly one request is pending,
   it has not received `response.created`, no turn-state token was sent in its
-  metadata or either side of the handshake, and another eligible account can
-  serve its model and tier, send a retryable error containing the upstream
+  metadata or either side of the handshake, and another account with included
+  quota or credit fallback can serve its model and tier, send a retryable error
+  containing the upstream
   details and close with `1012`.
   Preserve the prior owner boundary, including unaccepted provisional claims.
   Codex app-server (also used by Paseo) can then reconnect and replay full

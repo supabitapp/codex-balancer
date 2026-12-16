@@ -56,7 +56,7 @@ func (s *server) proxyTool(w http.ResponseWriter, r *http.Request) {
 		if account != nil {
 			candidate := account.routingCandidate()
 			now := time.Now()
-			if s.pool.find(candidate.id) != account || !candidate.available(now) && !candidate.creditAvailable(now) {
+			if s.pool.find(candidate.id) != account || !candidate.routable(now) {
 				account = nil
 			}
 		}
