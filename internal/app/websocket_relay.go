@@ -460,7 +460,7 @@ func (r *responsesWebSocketRelay) canRetryUsageLimit() bool {
 	now := time.Now()
 	for _, account := range r.server.pool.all() {
 		candidate := account.routingCandidate()
-		if candidate.id != r.current.account.id() && candidate.routable(now) && accountAllowed(allowed, candidate.id) {
+		if candidate.id != r.current.account.id() && candidate.servable(now) && accountAllowed(allowed, candidate.id) {
 			return true
 		}
 	}

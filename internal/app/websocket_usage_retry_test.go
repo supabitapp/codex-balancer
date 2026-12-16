@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 )
 
 func TestWebSocketUsageRetryRequiresFullReplayBeforeAcceptingReplacement(t *testing.T) {
@@ -62,7 +63,7 @@ func TestWebSocketUsageRetryRequiresFullReplayBeforeAcceptingReplacement(t *test
 }
 
 func TestWebSocketUsageRetryPreservesTerminalErrorWhenUnsafe(t *testing.T) {
-	for _, scenario := range []string{"no capacity", "paused", "cooling", "unknown quota", "model", "tier", "metadata token", "header token", "upstream token", "anonymous", "pipelined", "accepted response"} {
+	for _, scenario := range []string{"no capacity", "credits rejected", "paused", "cooling", "unknown quota", "model", "tier", "metadata token", "header token", "upstream token", "anonymous", "pipelined", "accepted response"} {
 		t.Run(scenario, func(t *testing.T) {
 			requests := 0
 			upstream := newWebSocketUpstream(t, func(_ string, conn *websocket.Conn, _ websocketEnvelope) {
@@ -87,6 +88,9 @@ func TestWebSocketUsageRetryPreservesTerminalErrorWhenUnsafe(t *testing.T) {
 			switch scenario {
 			case "no capacity":
 				b.markSpent()
+			case "credits rejected":
+				b = testAccountWithCredits("account-b")
+				b.rejectCredits()
 			case "paused":
 				b.Paused = true
 			case "cooling":
@@ -127,8 +131,11 @@ func TestWebSocketUsageRetryPreservesTerminalErrorWhenUnsafe(t *testing.T) {
 			if scenario == "accepted response" {
 				readWebSocketEvent(t, conn)
 			}
-			if event := readWebSocketEvent(t, conn); !websocketErrorIs(event, "usage_limit_reached") {
-				t.Fatalf("terminal event = %+v", event)
+			var event websocketFailureEvent
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := wsjson.Read(ctx, conn, &event); err != nil || event.Error.Code != "usage_limit_reached" || event.Retryable {
+				t.Fatalf("terminal event = %+v, error = %v", event, err)
 			}
 			readCloseStatus(t, conn, websocket.StatusServiceRestart)
 			want := "[account-a]"
