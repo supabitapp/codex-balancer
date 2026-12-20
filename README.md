@@ -24,6 +24,7 @@ The server runs at http://127.0.0.1:8317
 - `/codex/responses` and `/v1/codex/responses` — equivalent HTTP `POST` and WebSocket `GET` aliases for pi
 - `/v1/alpha/search`, `/v1/images/generations` and `/v1/images/edits` — unary `POST` proxies for Codex's standalone web search and image tools, sent with a pool account's credentials
 - `/v1/audio/transcriptions` — OpenAI-compatible dictation `POST` (`multipart/form-data` with `file` and optional `language`, returns `{"text": …}`), transcribed by ChatGPT with a pool account; see [ROUTING.md](ROUTING.md#dictation-transcription)
+- `/v1/quota` — cached per-account usage for [Supaterm](#show-quotas-in-supaterm)
 - `/dashboard` — HTML dashboard
 - `/stats` — JSON stats of the server, including the dashboard's estimated monthly API-price value, formatted monthly input and output token totals, and each account's reset countdown and 24-hour traffic share
 - `/accounts` — add an account. On a real server, send this to your friends so they join the pool without exposing credentials.
@@ -65,6 +66,17 @@ codex-balancer keys rm my-laptop
 each key.
 
 State lives in `~/.codex-balancer/state.db`.
+
+## Show quotas in Supaterm
+
+1. Run `codex-balancer keys add supaterm` on the balancer, or use an existing client key. This key can also make proxy requests and spend quota.
+2. In Supaterm, open **Settings → Providers → Usage providers → Add HTTP source**.
+3. Set **Endpoint URL** to `http://127.0.0.1:8317/v1/quota` if the balancer runs on the Supaterm server. For a remote balancer, use a direct HTTPS URL reachable from that server. Supaterm does not follow redirects.
+4. Paste the key alone into **Bearer token** and save. Supaterm sends `Authorization: Bearer <key>`. Running the balancer with `-no-auth` also disables authentication for this endpoint.
+
+`GET /v1/quota` returns HTTP quota v1 JSON for every pool account, including paused accounts. The usage view identifies accounts by stable, opaque labels. The source has no provider instance binding, so it does not add per-thread usage or offer reset controls.
+
+The endpoint only reads the cache. Normal usage polling and proxy traffic update it. Known zero usage is shown. Unknown windows and windows past their reset are omitted until a fresh reading arrives. Without a reset time, the last reading stays visible until replaced. Reported durations determine the window type. When missing, primary defaults to session (monthly for Free and Go), and secondary defaults to weekly. A reported individual credit percentage appears as a separate monthly limit.
 
 ## Point Codex at it
 
