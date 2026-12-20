@@ -119,11 +119,29 @@ func TestQuotaReturnsOnlyRedactedCachedWindows(t *testing.T) {
 	if !reflect.DeepEqual(b.Windows, want) {
 		t.Fatalf("workspace windows = %+v", b.Windows)
 	}
-	paid.observe(http.Header{"X-Codex-Primary-Used-Percent": {"15"}})
+	paid.observe(http.Header{
+		"X-Codex-Primary-Used-Percent": {"15"},
+		"X-Codex-Primary-Reset-At":     {"0"},
+	})
 	srv.pool.accounts = []*Account{managed, paid}
-	if updated := read()[1]; updated.ID != a.ID || updated.Label != a.Label || len(updated.Windows) != 2 || updated.Windows[0]["usedPercent"] != 15.0 {
-		t.Fatalf("account after usage and order changed = %+v", updated)
+	updated := read()[1]
+	if updated.ID != a.ID || updated.Label != a.Label {
+		t.Fatalf("identity changed after reordering = %+v", updated)
 	}
+	if len(updated.Windows) != 2 || updated.Windows[0]["usedPercent"] != 15.0 || updated.Windows[0]["resetsAt"] != nil {
+		t.Fatalf("fresh usage with unknown reset = %+v", updated.Windows)
+	}
+}
+
+func readQuotaWindows(t *testing.T, account *Account) []quotaWindow {
+	t.Helper()
+	srv := &server{pool: &Pool{accounts: []*Account{account}}}
+	got := quotaRequest(srv.routes(), http.MethodGet, "")
+	var out quotaResponse
+	if err := json.Unmarshal(got.Body.Bytes(), &out); err != nil || len(out.Accounts) != 1 || out.Accounts[0].Windows == nil {
+		t.Fatalf("quota = %s, error = %v", got.Body, err)
+	}
+	return out.Accounts[0].Windows
 }
 
 func TestQuotaWindowDurations(t *testing.T) {
@@ -140,7 +158,7 @@ func TestQuotaWindowDurations(t *testing.T) {
 	} {
 		account := testAccountWithPlan("fixture", 10, tc.plan)
 		account.primary.minutes, account.secondary.minutes = tc.primary, tc.secondary
-		got := account.routingCandidate().quotaAccount(time.Now()).Windows
+		got := readQuotaWindows(t, account)
 		if len(got) != 2 || got[0].Kind != tc.wantPrimary || got[1].Kind != tc.wantSecondary {
 			t.Errorf("%+v produced %+v", tc, got)
 		}
@@ -153,18 +171,18 @@ func TestQuotaUnknownExpiredAndOutOfRange(t *testing.T) {
 	account.primary = window{}
 	account.secondary.resetsAt = now
 	account.spendControl = &spendControlPayload{Reached: true, IndividualLimit: &spendControlLimit{}}
-	if got := account.routingCandidate().quotaAccount(now).Windows; got == nil || len(got) != 0 {
+	if got := readQuotaWindows(t, account); len(got) != 0 {
 		t.Fatalf("unknown and expired windows = %#v, want []", got)
 	}
 	account.observe(http.Header{"X-Codex-Primary-Used-Percent": {"NaN"}, "X-Codex-Secondary-Used-Percent": {"+Inf"}})
 	account.spendControl.IndividualLimit = &spendControlLimit{UsedPercent: new(75.0), ResetAt: now.Add(-time.Minute).Unix()}
-	if got := account.routingCandidate().quotaAccount(now).Windows; len(got) != 0 {
+	if got := readQuotaWindows(t, account); len(got) != 0 {
 		t.Fatalf("non-finite and expired readings = %+v", got)
 	}
 	account.primary.usedPercent, account.secondary.usedPercent = -1, 105
 	account.primary.resetsAt = time.Unix(math.MaxInt64, 0)
 	account.spendControl.IndividualLimit = &spendControlLimit{UsedPercent: new(0.0)}
-	got := account.routingCandidate().quotaAccount(now).Windows
+	got := readQuotaWindows(t, account)
 	if len(got) != 3 || got[0].UsedPercent != 0 || !got[0].ResetsAt.IsZero() || got[1].UsedPercent != 100 || got[2].UsedPercent != 0 {
 		t.Fatalf("bounded windows = %+v", got)
 	}

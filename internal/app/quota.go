@@ -49,7 +49,7 @@ func (c routingCandidate) quotaAccount(now time.Time) quotaAccount {
 	account := quotaAccount{ID: id, Label: "Codex " + id[:10], Windows: []quotaWindow{}}
 	add := func(id, kind, label string, used float64, reset time.Time) {
 		reset = reset.UTC()
-		if reset.Year() > 9999 || reset.Year() < 0 {
+		if reset.Unix() <= 0 || reset.Year() > 9999 {
 			reset = time.Time{}
 		}
 		if math.IsNaN(used) || math.IsInf(used, 0) || (!reset.IsZero() && !reset.After(now)) {
@@ -61,39 +61,44 @@ func (c routingCandidate) quotaAccount(now time.Time) quotaAccount {
 	}
 	const weekMinutes = 7 * 24 * 60
 	const monthMinutes = 30 * 24 * 60
-	addRateWindow := func(id string, w window, defaultMinutes int) {
-		if !w.known() {
-			return
-		}
-		if w.minutes <= 0 {
-			w.minutes = defaultMinutes
-		}
-		switch {
-		case w.minutes >= monthMinutes:
-			add(id, "monthly", "Monthly", w.usedPercent, w.resetsAt)
-		case w.minutes >= weekMinutes:
-			add(id, "weekly", "Weekly", w.usedPercent, w.resetsAt)
-		default:
-			add(id, "session", "Session", w.usedPercent, w.resetsAt)
-		}
-	}
 	primaryMinutes := 5 * 60
 	switch strings.ToLower(strings.TrimSpace(c.plan)) {
 	case "free", "go":
 		primaryMinutes = monthMinutes
 	}
-	addRateWindow("primary", c.primary, primaryMinutes)
-	addRateWindow("secondary", c.secondary, weekMinutes)
+	for _, position := range []struct {
+		id             string
+		window         window
+		defaultMinutes int
+	}{
+		{"primary", c.primary, primaryMinutes},
+		{"secondary", c.secondary, weekMinutes},
+	} {
+		w := position.window
+		if !w.known() {
+			continue
+		}
+		minutes := w.minutes
+		if minutes <= 0 {
+			minutes = position.defaultMinutes
+		}
+		switch {
+		case minutes >= monthMinutes:
+			add(position.id, "monthly", "Monthly", w.usedPercent, w.resetsAt)
+		case minutes >= weekMinutes:
+			add(position.id, "weekly", "Weekly", w.usedPercent, w.resetsAt)
+		default:
+			add(position.id, "session", "Session", w.usedPercent, w.resetsAt)
+		}
+	}
 	if c.spendControl != nil && c.spendControl.IndividualLimit != nil {
 		limit := c.spendControl.IndividualLimit
-		var reset time.Time
-		if limit.ResetAt > 0 {
-			reset = time.Unix(limit.ResetAt, 0)
+		used := limit.UsedPercent
+		if used == nil && limit.RemainingPercent != nil {
+			used = new(100 - *limit.RemainingPercent)
 		}
-		if limit.UsedPercent != nil {
-			add("individual", "monthly", "Monthly credit limit", *limit.UsedPercent, reset)
-		} else if limit.RemainingPercent != nil {
-			add("individual", "monthly", "Monthly credit limit", 100-*limit.RemainingPercent, reset)
+		if used != nil {
+			add("individual", "monthly", "Monthly credit limit", *used, time.Unix(limit.ResetAt, 0))
 		}
 	}
 	return account
