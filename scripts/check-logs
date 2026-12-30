@@ -76,7 +76,7 @@ def stream_logs(source, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="balancer", help="SSH host (default: %(default)s)")
-    parser.add_argument("--service", default="codex-balancer.service", help="user systemd service")
+    parser.add_argument("--service", default="codex-balancer.service", help="systemd service")
     parser.add_argument("--since", default="30 minutes ago", help="journalctl time selector")
     parser.add_argument("-n", "--lines", type=int, default=500, help="maximum initial journal lines")
     parser.add_argument("-f", "--follow", action="store_true", help="follow new records")
@@ -96,7 +96,7 @@ def main():
             with Path(args.input).open(encoding="utf-8", errors="replace") as source:
                 stream_logs(source, args)
         return 0
-    journal = ["journalctl", "--user", "--unit", args.service, "--since", args.since,
+    journal = ["sudo", "-n", "journalctl", "--unit", args.service, "--since", args.since,
                "--lines", str(args.lines), "--no-pager", "--output=cat"]
     if args.follow:
         journal.append("--follow")

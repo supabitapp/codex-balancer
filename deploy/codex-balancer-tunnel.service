@@ -1,0 +1,13 @@
+[Unit]
+Description=Cloudflare Tunnel for Codex Balancer
+After=network-online.target codex-balancer.socket
+Wants=network-online.target codex-balancer.socket
+
+[Service]
+ExecStart=/usr/bin/cloudflared --no-autoupdate tunnel run --token-file /etc/codex-balancer/tunnel.token
+Restart=always
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

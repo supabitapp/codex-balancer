@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Build this checkout, install it on a Cubicle Box, and roll back unless it serves /stats.
+#   CUBICLE_API_KEY=... CUBICLE_BOX=org/name scripts/deploy-cubicle
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+: "${CUBICLE_API_KEY:?set CUBICLE_API_KEY to a Cubicle API key with write scope}"
+: "${CUBICLE_BOX:?set CUBICLE_BOX to the Box ID or ORG/NAME}"
+api=${CUBICLE_API_URL:-https://api.cubicle.sh}
+revision=$(git rev-parse HEAD)
+test -z "$(git status --porcelain)" || { echo 'refusing to deploy a dirty checkout' >&2; exit 1; }
+
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$work/codex-balancer" .
+
+box=$api/v1/boxes/$(jq -rn --arg box "$CUBICLE_BOX" '$box | @uri')
+call() {
+	curl -fsS -H "authorization: Bearer $CUBICLE_API_KEY" -H 'cubicle-cli-protocol: 1' "$@"
+}
+upload=/home/cubicle/codex-balancer.deploy
+
+call --retry 3 -X PUT -H 'content-type: application/octet-stream' \
+	--data-binary @"$work/codex-balancer" "$box/files?path=$upload" >/dev/null
+
+read -r -d '' install <<'EOF' || true
+set -euo pipefail
+revision=$1 upload=$2 binary=/usr/local/bin/codex-balancer
+chmod 0755 "$upload"
+test "$("$upload" version)" = "$revision"
+sudo install -m 0755 "$binary" "$binary.previous"
+sudo install -m 0755 "$upload" "$binary.next"
+sudo mv -f "$binary.next" "$binary"
+rm -f "$upload"
+sudo systemctl restart codex-balancer.service
+for _ in $(seq 30); do
+	sleep 1
+	if systemctl is-active --quiet codex-balancer.service && curl -fsS -o /dev/null http://127.0.0.1:8001/stats; then
+		echo "deployed $revision"
+		exit 0
+	fi
+done
+sudo mv -f "$binary.previous" "$binary"
+sudo systemctl restart codex-balancer.service
+echo "health check failed; rolled back" >&2
+exit 1
+EOF
+
+request=$(jq -n --arg install "$install" --arg revision "$revision" --arg upload "$upload" \
+	'{argv: ["bash", "-c", $install, "install", $revision, $upload], timeoutSeconds: 300}')
+id=$(call -X POST -H 'content-type: application/json' -d "$request" "$box/commands" | jq -r .id)
+
+for _ in $(seq 180); do
+	command=$(call --retry 3 "$box/commands/$id")
+	case $(jq -r .state <<<"$command") in
+	complete | timeout | cancelled | failed) break ;;
+	esac
+	sleep 2
+done
+call --retry 3 "$box/commands/$id/stdout?offset=0" | tee "$work/stdout"
+call --retry 3 "$box/commands/$id/stderr?offset=0" >&2
+
+if [ "$(jq -r .state <<<"$command")" != complete ] || [ "$(jq -r .exitCode <<<"$command")" != 0 ] ||
+	! grep -qx "deployed $revision" "$work/stdout"; then
+	echo "deployment of $revision failed: $(jq -c '{state, exitCode, failure}' <<<"$command")" >&2
+	exit 1
+fi

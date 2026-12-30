@@ -128,6 +128,20 @@ Merge this into `~/.pi/agent/models.json`, keeping any unrelated providers:
 }
 ```
 
+## Deployment
+
+Every push to `main` runs `scripts/verify` and then `scripts/deploy-cubicle`
+from `.github/workflows/deploy.yml`. The deploy script builds a linux/amd64
+binary, uploads it to the Cubicle Box through the Cubicle API, swaps it in, and
+restarts `codex-balancer.service`. It keeps the previous binary and restores it
+unless the new one serves `/stats` within 30 seconds. The workflow reads the
+`CUBICLE_API_KEY` (write scope) and `CUBICLE_BOX` secrets from the `production`
+environment. The same variables deploy a clean local checkout.
+
+The systemd units in `deploy/` are installed by hand in `/etc/systemd/system`;
+the deploy script does not update them. The tunnel unit reads its token from
+`/etc/codex-balancer/tunnel.token`.
+
 ## Observability
 
 ```sh
