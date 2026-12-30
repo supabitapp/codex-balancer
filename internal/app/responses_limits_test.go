@@ -14,6 +14,9 @@ import (
 )
 
 func TestHTTPResponsesOutputLimit(t *testing.T) {
+	if testing.Short() {
+		t.Skip("moves hundreds of megabytes")
+	}
 	upstream := newHTTPUpstream(t, func(_ *http.Request, c *testResponseStream, _ []byte) {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()

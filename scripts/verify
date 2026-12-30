@@ -7,6 +7,9 @@ trap 'rm -rf -- "$build_dir"' EXIT
 trap 'exit 1' HUP INT TERM
 
 go vet ./...
-go test -race -count=1 ./...
+go test -race -short -count=1 ./... &
+race=$!
+go test -count=1 ./...
+wait "$race"
 go build -trimpath -o "$build_dir/codex-balancer" .
 "$build_dir/codex-balancer" version

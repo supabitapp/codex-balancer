@@ -105,6 +105,9 @@ func TestResponsesPOSTAliasesShareHTTPAdapter(t *testing.T) {
 }
 
 func TestZstdRequestsRejectInvalidAndOversizedBodiesBeforeDial(t *testing.T) {
+	if testing.Short() {
+		t.Skip("moves hundreds of megabytes")
+	}
 	var attempts atomic.Int64
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { attempts.Add(1); w.WriteHeader(502) }))
 	defer upstream.Close()
@@ -148,6 +151,9 @@ func TestZstdRequestsRejectInvalidAndOversizedBodiesBeforeDial(t *testing.T) {
 }
 
 func TestZstdRequestBoundaryAndConcatenatedFrames(t *testing.T) {
+	if testing.Short() {
+		t.Skip("moves hundreds of megabytes")
+	}
 	upstream := newHTTPUpstream(t, func(_ *http.Request, c *testResponseStream, _ []byte) {
 		sendHTTPEvents(t, c, httpCreatedEvent, httpCompletedEvent)
 	})

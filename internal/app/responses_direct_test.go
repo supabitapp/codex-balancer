@@ -143,6 +143,9 @@ func TestHTTPResponsesNeverRedispatches(t *testing.T) {
 }
 
 func TestHTTPResponsesLargeDirectRequest(t *testing.T) {
+	if testing.Short() {
+		t.Skip("moves hundreds of megabytes")
+	}
 	const size = 70 << 20
 	payload := `{"model":"m","input":"` + strings.Repeat("x", size) + `"}`
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
