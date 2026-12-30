@@ -82,18 +82,20 @@
 </div>
 {{end}}
 
+{{define "quota"}}<td class="quota{{if .Exhausted}} exhausted{{end}}">{{.Remaining}}{{if .ResetIn}}<small>Resets <span>in {{.ResetIn}}</span></small>{{end}}</td>{{end}}
+
 {{define "accounts"}}
 {{if .Accounts}}<table>
 <thead><tr>
 <th>Account</th>
 <th>Plan</th>
 <th>Status</th>
+<th>5h left</th>
+<th>Weekly left</th>
 {{if $.Admin}}<th>Routing</th>
 <th title="Spend credits after included quota runs out across the pool">Use credits</th>
-{{end}}<th>Weekly %</th>
-<th>Banked</th>
+{{end}}<th>Banked</th>
 <th>Credits</th>
-<th>Reset in</th>
 <th>Burnt this month</th>
 <th>WS</th>
 <th>Traffic 24h %</th>
@@ -104,12 +106,12 @@
 <td>{{if $.Admin}}<span id="{{.DOMID}}-name" class="has-tooltip quiet" data-tooltip="Account ID: {{.ID}}" aria-describedby="dashboard-tooltip" tabindex="0">{{.Name}}</span>{{else}}{{.Name}}{{end}}</td>
 <td class="dim">{{if .PlanInfo}}<span id="{{.DOMID}}-plan" class="has-tooltip" data-tooltip="{{.PlanInfo}}" aria-describedby="dashboard-tooltip" tabindex="0">{{dashboardPlan .Plan}}</span>{{else}}{{dashboardPlan .Plan}}{{end}}</td>
 {{$status := dashboardStatus .Status}}<td class="status">{{if .StatusInfo}}<span id="{{.DOMID}}-status" class="has-tooltip" data-tooltip="{{.StatusInfo}}" aria-describedby="dashboard-tooltip" tabindex="0"><span class="status-mark status-{{.Status}}">{{$status.Mark}}</span> {{$status.Label}}</span>{{else}}<span class="status-mark status-{{.Status}}">{{$status.Mark}}</span> {{$status.Label}}{{end}}</td>
+{{template "quota" .FiveHour}}
+{{template "quota" .Weekly}}
 {{if $.Admin}}<td>{{template "routing-control" ($.Admin.With .)}}</td>
 <td>{{template "credits-control" ($.Admin.With .)}}</td>
-{{end}}<td>{{.Weekly}}</td>
-<td>{{if .BankedInfo}}<span id="{{.DOMID}}-banked" class="has-tooltip" data-tooltip="{{.BankedInfo}}" aria-describedby="dashboard-tooltip" tabindex="0">{{.Banked}}</span>{{else}}{{.Banked}}{{end}}{{if and $.Admin .ResetCreditID}}{{template "banked-reset-control" ($.Admin.With .)}}{{end}}</td>
+{{end}}<td>{{if .BankedInfo}}<span id="{{.DOMID}}-banked" class="has-tooltip" data-tooltip="{{.BankedInfo}}" aria-describedby="dashboard-tooltip" tabindex="0">{{.Banked}}</span>{{else}}{{.Banked}}{{end}}{{if and $.Admin .ResetCreditID}}{{template "banked-reset-control" ($.Admin.With .)}}{{end}}</td>
 <td>{{if .CreditsInfo}}<span id="{{.DOMID}}-credits" class="has-tooltip" data-tooltip="{{.CreditsInfo}}" aria-describedby="dashboard-tooltip" tabindex="0">{{.Credits}}</span>{{else}}{{.Credits}}{{end}}</td>
-<td class="dim">{{.ResetIn}}</td>
 <td>{{if .MonthlyBurnInfo}}<span id="{{.DOMID}}-monthly-burn" class="has-tooltip" data-tooltip="{{.MonthlyBurnInfo}}" aria-describedby="dashboard-tooltip" tabindex="0">{{.MonthlyBurn}}</span>{{else}}{{.MonthlyBurn}}{{end}}</td>
 <td>{{.OpenWebSockets}}</td>
 <td class="dim">{{.Traffic}}</td>

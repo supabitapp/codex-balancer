@@ -461,6 +461,50 @@ func TestDashboardDOMIDsAreStableAndOpaque(t *testing.T) {
 	}
 }
 
+func TestDashboardShowsSeparateQuotaResetsWhileCooling(t *testing.T) {
+	now := time.Now()
+	account := testAccountWithPlan("account", 0, "plus")
+	account.spent = true
+	account.primary = window{usedPercent: 100, minutes: 300, seenAt: now, resetsAt: now.Add(40 * time.Minute)}
+	account.secondary = window{usedPercent: 47, minutes: 10080, seenAt: now, resetsAt: now.Add(153 * time.Hour)}
+	s := &server{pool: &Pool{accounts: []*Account{account}}, stats: newStatsWithPrices(priceSnapshot{})}
+	for _, view := range []dashboardView{s.currentDashboard(now), s.adminDashboard(now, adminSession{}, nil)} {
+		page, err := renderDashboard("page", view)
+		if err != nil {
+			t.Fatal(err)
+		}
+		update, err := renderDashboardChanges(view, make(map[string][]byte))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, body := range map[string][]byte{"page": page, "stream": update} {
+			for _, want := range []string{"5h left", "Weekly left", "5-hour limit reached.", "0%<small>Resets <span>in 40m", "53%<small>Resets <span>in 6d9h"} {
+				if !bytes.Contains(body, []byte(want)) {
+					t.Errorf("%s (admin %t) missing %q", name, view.Admin != nil, want)
+				}
+			}
+		}
+	}
+}
+
+func TestDashboardMatchesQuotaByDuration(t *testing.T) {
+	now := time.Now()
+	account := testAccount("account", 0)
+	s := &server{pool: &Pool{accounts: []*Account{account}}, stats: newStatsWithPrices(priceSnapshot{})}
+	account.primary = window{usedPercent: 52, minutes: 10080, seenAt: now}
+	account.secondary = window{usedPercent: 15, minutes: 300, seenAt: now, resetsAt: now.Add(time.Minute)}
+	if got := s.currentDashboard(now).Accounts[0]; got.FiveHour.Remaining != "85%" || got.Weekly.Remaining != "48%" {
+		t.Fatalf("reversed windows = %+v", got)
+	}
+	if got := s.currentDashboard(now.Add(time.Minute)).Accounts[0]; got.FiveHour.Remaining != "--" || got.Weekly.Remaining != "48%" {
+		t.Fatalf("expired session = %+v", got)
+	}
+	account.primary, account.secondary = account.secondary, window{}
+	if got := s.currentDashboard(now).Accounts[0]; got.FiveHour.Remaining != "85%" || got.Weekly.Remaining != "--" {
+		t.Fatalf("session alone = %+v", got)
+	}
+}
+
 func TestDashboardAccountValuesOmitRedundantUnitsAndZeros(t *testing.T) {
 	now := time.Now()
 	account := testAccount("account-a", 20)
@@ -483,7 +527,7 @@ func TestDashboardAccountValuesOmitRedundantUnitsAndZeros(t *testing.T) {
 	}
 	accountView := view.Accounts[0]
 	wantValueInfo := calendarMonthStart(now).Format("From Jan 2") + ". Prices from models.dev, updated " + stats.prices.fetchedAt.In(now.Location()).Format("2 January 2006, 15:04 MST")
-	if accountView.Weekly != "80" || accountView.Banked != "" || accountView.MonthlyBurn != "$123.46" || accountView.MonthlyBurnInfo != wantValueInfo || accountView.Traffic != "1" {
+	if accountView.Weekly.Remaining != "80%" || accountView.Banked != "" || accountView.MonthlyBurn != "$123.46" || accountView.MonthlyBurnInfo != wantValueInfo || accountView.Traffic != "1" {
 		t.Fatalf("account values = %+v", accountView)
 	}
 	if view.Accounts[1].MonthlyBurn != "$0.00" || view.Accounts[1].MonthlyBurnInfo != wantValueInfo {
@@ -497,7 +541,7 @@ func TestDashboardAccountValuesOmitRedundantUnitsAndZeros(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := string(payload)
-	for _, expected := range []string{"<th>Weekly %</th>", "<th>Burnt this month</th>", "<th>Traffic 24h %</th>", "<th>Activity 24h</th>", ">$123.46</span>"} {
+	for _, expected := range []string{"<th>Burnt this month</th>", "<th>Traffic 24h %</th>", "<th>Activity 24h</th>", ">$123.46</span>"} {
 		if !strings.Contains(body, expected) {
 			t.Fatalf("dashboard missing %q", expected)
 		}
@@ -558,7 +602,7 @@ func TestDashboardIncludesSelfServeBusinessProliteInRouting(t *testing.T) {
 	if len(view.Accounts) != 1 || len(view.Workspaces) != 0 {
 		t.Fatalf("accounts = %+v, workspaces = %+v, want one routable account", view.Accounts, view.Workspaces)
 	}
-	if account := view.Accounts[0]; account.Plan != plan || account.Status != accountLive || account.Weekly != "98" {
+	if account := view.Accounts[0]; account.Plan != plan || account.Status != accountLive || account.Weekly.Remaining != "98%" {
 		t.Fatalf("account = %+v, want live %s with 98 percent remaining", account, plan)
 	}
 	if len(view.Summary) != 1 || view.Summary[0] != (dashboardCount{Count: 1, Label: "live"}) {
@@ -748,7 +792,7 @@ func TestDashboardMonthlyBurnWithoutResetWindow(t *testing.T) {
 	stats.applyUsageAt(calendarMonthStart(now), "", "account", "gpt-5.4-mini", "", "default", responseUsage{InputTokens: 1_000, OutputTokens: 100})
 	server := &server{pool: &Pool{accounts: []*Account{account}}, stats: stats}
 	view := server.currentDashboard(now)
-	if got := view.Accounts[0]; got.MonthlyBurn != "$0.0012" || got.ResetIn != "--" {
+	if got := view.Accounts[0]; got.MonthlyBurn != "$0.0012" || got.Weekly.ResetIn != "" {
 		t.Fatalf("account monthly burn without reset = %+v", got)
 	}
 	for _, metric := range view.Overview {

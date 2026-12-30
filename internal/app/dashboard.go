@@ -78,17 +78,37 @@ type dashboardAccountView struct {
 	PlanInfo        string
 	Status          accountStatus
 	StatusInfo      string
-	Weekly          string
+	FiveHour        dashboardQuotaView
+	Weekly          dashboardQuotaView
 	Banked          string
 	BankedInfo      string
 	Credits         string
 	CreditsInfo     string
-	ResetIn         string
 	MonthlyBurn     string
 	MonthlyBurnInfo string
 	OpenWebSockets  string
 	Traffic         string
 	Activity        string
+}
+
+type dashboardQuotaView struct {
+	Remaining string
+	ResetIn   string
+	Exhausted bool
+}
+
+func dashboardQuota(now time.Time, windows []quotaWindow, minutes int) dashboardQuotaView {
+	for _, w := range windows {
+		if w.minutes != minutes {
+			continue
+		}
+		quota := dashboardQuotaView{Remaining: formatPercent(100 - w.UsedPercent), Exhausted: w.UsedPercent == 100}
+		if !w.ResetsAt.IsZero() {
+			quota.ResetIn = short(w.ResetsAt.Sub(now))
+		}
+		return quota
+	}
+	return dashboardQuotaView{Remaining: "--"}
 }
 
 type dashboardWorkspaceView struct {
@@ -445,10 +465,6 @@ func (s *server) dashboardAt(now time.Time, private bool) dashboardView {
 			continue
 		}
 		counts[account.Status]++
-		weekly := "--"
-		if account.WeeklyRemainingPercent != nil {
-			weekly = formatDecimal(*account.WeeklyRemainingPercent)
-		}
 		banked := "--"
 		if account.BankedResets != nil {
 			banked = dashboardNumber(*account.BankedResets)
@@ -466,17 +482,27 @@ func (s *server) dashboardAt(now time.Time, private bool) dashboardView {
 			PlanInfo:        dashboardPlanInfo(now, account.Subscription),
 			Status:          account.Status,
 			StatusInfo:      dashboardAccountStatusInfo(now, account),
-			Weekly:          weekly,
+			FiveHour:        dashboardQuota(now, account.quotaWindows, fiveHourMinutes),
+			Weekly:          dashboardQuota(now, account.quotaWindows, weekMinutes),
 			Banked:          banked,
 			BankedInfo:      bankedInfo,
 			Credits:         dashboardCreditBalance(account.Credits),
 			CreditsInfo:     dashboardCreditInfo(account.Credits),
-			ResetIn:         account.ResetIn,
 			MonthlyBurn:     formatAPIPrice(usage.APICostNanoDollars, usage.UnpricedResponses),
 			MonthlyBurnInfo: monthlyBurnInfo,
 			OpenWebSockets:  dashboardNumber(account.OpenWebSockets),
 			Traffic:         dashboardNumber(account.Traffic24hPercent),
 			Activity:        sparkline(account.Activity),
+		}
+		if view.Status == accountCooling && view.StatusInfo == "" {
+			switch {
+			case view.FiveHour.Exhausted && view.Weekly.Exhausted:
+				view.StatusInfo = "5-hour and weekly limits reached."
+			case view.FiveHour.Exhausted:
+				view.StatusInfo = "5-hour limit reached."
+			case view.Weekly.Exhausted:
+				view.StatusInfo = "Weekly limit reached."
+			}
 		}
 		if private {
 			view.ID = account.ID
