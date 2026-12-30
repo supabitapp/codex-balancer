@@ -124,6 +124,10 @@ func newWebSocketUpstream(t *testing.T, respond func(string, *websocket.Conn, we
 	t.Helper()
 	upstream := &websocketTestUpstream{}
 	upstream.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		account := r.Header.Get("chatgpt-account-id")
+		upstream.mu.Lock()
+		upstream.connections = append(upstream.connections, account)
+		upstream.mu.Unlock()
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			t.Error(err)
@@ -131,10 +135,6 @@ func newWebSocketUpstream(t *testing.T, respond func(string, *websocket.Conn, we
 		}
 		defer conn.CloseNow()
 		conn.SetReadLimit(maxWebSocketMessage)
-		account := r.Header.Get("chatgpt-account-id")
-		upstream.mu.Lock()
-		upstream.connections = append(upstream.connections, account)
-		upstream.mu.Unlock()
 		for {
 			_, data, err := conn.Read(r.Context())
 			if err != nil {

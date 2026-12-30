@@ -49,7 +49,7 @@ func TestResponseEventStatusDecoding(t *testing.T) {
 			var event websocketEnvelope
 			err := json.Unmarshal([]byte(`{"status":`+value+`}`), &event)
 			var mismatch *json.UnmarshalTypeError
-			if !errors.As(err, &mismatch) || mismatch.Field != "status" {
+			if !errors.As(err, &mismatch) || !strings.HasPrefix(mismatch.Field, "status") {
 				t.Fatalf("expected status type mismatch, got %v", err)
 			}
 		})

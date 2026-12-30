@@ -179,8 +179,8 @@ func TestHTTPResponsesInvalidationAndPolicyChanges(t *testing.T) {
 						return
 					}
 					requests.Add(1)
-					sendHTTPEvents(t, c, httpCreatedEvent, httpTextDelta)
 					if phase == "stream" {
+						sendHTTPEvents(t, c, httpCreatedEvent, httpTextDelta)
 						close(started)
 					}
 					c.Read(r.Context())

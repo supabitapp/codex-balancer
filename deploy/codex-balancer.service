@@ -5,10 +5,12 @@ Wants=network-online.target
 Requires=codex-balancer.socket
 
 [Service]
-ExecStart=/usr/local/bin/codex-balancer server -addr 0.0.0.0:8000 -no-tui -json
+User=cubicle
+WorkingDirectory=/home/cubicle
+ExecStart=/usr/local/bin/codex-balancer server -addr 127.0.0.1:8001 -no-tui -json
 Restart=always
 RestartSec=2
 UMask=0077
 
 [Install]
-WantedBy=default.target
+WantedBy=multi-user.target

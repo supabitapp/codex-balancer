@@ -2,7 +2,7 @@
 Description=Codex Balancer Socket
 
 [Socket]
-ListenStream=8000
+ListenStream=127.0.0.1:8001
 NoDelay=true
 
 [Install]
