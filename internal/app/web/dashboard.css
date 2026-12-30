@@ -39,6 +39,8 @@ td { font-weight: 400 }
 .status-mark.status-priority { color: var(--amber-11) }
 .status-mark.status-cooling { color: var(--amber-11) }
 .status-mark.status-needs_reauth { color: var(--red-11) }
+.quota small { display: block; font: .75rem/1.4 system-ui, sans-serif }
+.quota.exhausted { color: var(--amber-11) }
 .spark { letter-spacing: .08em }
 .empty { padding: .5rem 0 }
 .overview { display: flex; gap: 1rem; margin: 0; overflow-x: auto }
@@ -54,4 +56,7 @@ dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums }
 }
 @media (max-width: 760px) {
   :root { --page-width: min(calc(100% - 1.25rem), 100rem) }
+  #accounts table { font-size: .8125rem }
+  #accounts :is(th, td) { padding-right: .5rem }
+  .quota small span { display: block }
 }

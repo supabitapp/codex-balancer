@@ -753,6 +753,7 @@ type accountStatsResponse struct {
 	ID                     string `json:"id"`
 	Email                  string `json:"email,omitempty"`
 	privateEmail           string
+	quotaWindows           []quotaWindow
 	Plan                   string                        `json:"plan"`
 	Subscription           *subscriptionStatsResponse    `json:"subscription,omitempty"`
 	Status                 accountStatus                 `json:"status"`
@@ -893,6 +894,7 @@ func (s *server) statsResponseAt(now time.Time, snapshot Snapshot) statsResponse
 			ID:                     claims.Auth.AccountID,
 			Email:                  maskEmail(claims.Email),
 			privateEmail:           claims.Email,
+			quotaWindows:           candidate.quotaWindows(now),
 			Plan:                   plan,
 			Subscription:           subscriptionStats(claims, plan),
 			Status:                 status,
