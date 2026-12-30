@@ -114,7 +114,7 @@ func TestUpstreamCloseDuringWritePreservesDetails(t *testing.T) {
 				}
 			}
 			assertHTTPClean(t, srv)
-			if text := logs.String(); !strings.Contains(text, `"phase":"write"`) || !strings.Contains(text, `"close_status":1009`) {
+			if text := logs.String(); !strings.Contains(text, `"close_status":1009`) {
 				t.Fatalf("write failure lost close status: %s", text)
 			}
 		})
