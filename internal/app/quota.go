@@ -66,10 +66,20 @@ func (c routingCandidate) quotaWindows(now time.Time) []quotaWindow {
 		if math.IsNaN(used) || math.IsInf(used, 0) || (!reset.IsZero() && !reset.After(now)) {
 			return
 		}
-		windows = append(windows, quotaWindow{
+		reading := quotaWindow{
 			ID: id, Kind: kind, Label: label, minutes: minutes,
 			UsedPercent: min(max(used, 0), 100), ResetsAt: reset,
-		})
+		}
+		for i, existing := range windows {
+			if existing.ID != id {
+				continue
+			}
+			if existing.ResetsAt.IsZero() && !reset.IsZero() {
+				windows[i] = reading
+			}
+			return
+		}
+		windows = append(windows, reading)
 	}
 	primaryMinutes := fiveHourMinutes
 	switch strings.ToLower(strings.TrimSpace(c.plan)) {
@@ -95,8 +105,12 @@ func (c routingCandidate) quotaWindows(now time.Time) []quotaWindow {
 		switch {
 		case minutes >= monthMinutes:
 			add(position.id, "monthly", "Monthly", minutes, w.usedPercent, w.resetsAt)
-		case minutes >= weekMinutes:
+		case minutes == weekMinutes:
+			add("seven_day", "weekly", "Weekly", minutes, w.usedPercent, w.resetsAt)
+		case minutes > weekMinutes:
 			add(position.id, "weekly", "Weekly", minutes, w.usedPercent, w.resetsAt)
+		case minutes == fiveHourMinutes:
+			add("five_hour", "session", "5h", minutes, w.usedPercent, w.resetsAt)
 		default:
 			add(position.id, "session", "Session", minutes, w.usedPercent, w.resetsAt)
 		}

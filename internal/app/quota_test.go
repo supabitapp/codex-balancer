@@ -107,8 +107,8 @@ func TestQuotaReturnsOnlyRedactedCachedWindows(t *testing.T) {
 		t.Fatalf("indistinguishable accounts = %+v", accounts)
 	}
 	want := []map[string]any{
-		{"id": "primary", "kind": "session", "label": "Session", "usedPercent": 0.0, "resetsAt": reset.Format(time.RFC3339)},
-		{"id": "secondary", "kind": "weekly", "label": "Weekly", "usedPercent": 73.25},
+		{"id": "five_hour", "kind": "session", "label": "5h", "usedPercent": 0.0, "resetsAt": reset.Format(time.RFC3339)},
+		{"id": "seven_day", "kind": "weekly", "label": "Weekly", "usedPercent": 73.25},
 	}
 	if !reflect.DeepEqual(a.Windows, want) {
 		t.Fatalf("paid windows = %+v", a.Windows)
@@ -142,6 +142,29 @@ func readQuotaWindows(t *testing.T, account *Account) []quotaWindow {
 		t.Fatalf("quota = %s, error = %v", got.Body, err)
 	}
 	return out.Accounts[0].Windows
+}
+
+func TestQuotaWeeklyPrimary(t *testing.T) {
+	now := time.Now()
+	account := testAccountWithPlan("fixture", 0, "promax")
+	account.primary = window{seenAt: now, minutes: weekMinutes, usedPercent: 86, resetsAt: now.Add(5 * 24 * time.Hour)}
+	for _, minutes := range []int{0, weekMinutes} {
+		account.secondary = window{seenAt: now, minutes: minutes}
+		got := readQuotaWindows(t, account)
+		if len(got) != 1 || got[0].ID != "seven_day" || got[0].UsedPercent != 86 || !got[0].ResetsAt.Equal(account.primary.resetsAt) {
+			t.Fatalf("weekly primary with empty secondary (%d minutes) = %+v", minutes, got)
+		}
+	}
+	account.primary, account.secondary = account.secondary, account.primary
+	if got := readQuotaWindows(t, account); len(got) != 1 || got[0].UsedPercent != 86 {
+		t.Fatalf("weekly secondary with an undated primary = %+v", got)
+	}
+	account.primary = account.secondary
+	account.secondary = window{seenAt: now, minutes: fiveHourMinutes}
+	got := readQuotaWindows(t, account)
+	if len(got) != 2 || got[1].ID != "five_hour" || got[1].UsedPercent != 0 {
+		t.Fatalf("reversed windows with unused five-hour allowance = %+v", got)
+	}
 }
 
 func TestQuotaWindowDurations(t *testing.T) {
