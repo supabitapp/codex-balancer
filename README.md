@@ -74,7 +74,7 @@ State lives in `~/.codex-balancer/state.db`.
 3. Set **Endpoint URL** to `http://127.0.0.1:8317/v1/quota` if the balancer runs on the Supaterm server. For a remote balancer, use a direct HTTPS URL reachable from that server. Supaterm does not follow redirects.
 4. Paste the key alone into **Bearer token** and save. Supaterm sends `Authorization: Bearer <key>`. Running the balancer with `-no-auth` also disables authentication for this endpoint.
 
-`GET /v1/quota` returns HTTP quota v1 JSON for every pool account, including paused accounts. The usage view identifies accounts by stable, opaque labels. The source has no provider instance binding, so it does not add per-thread usage or offer reset controls.
+`GET /v1/quota` returns HTTP quota v1 JSON for every pool account, including paused accounts. Each account has a stable, opaque ID and a masked email label such as `a***x@***.com`. When labels match, the balancer appends the first six characters of the ID. Accounts without a usable email keep a short fingerprint label.
 
 The endpoint only reads the cache. Normal usage polling and proxy traffic update it. Known zero usage is shown. Unknown windows and windows past their reset are omitted until a fresh reading arrives. Without a reset time, the last reading stays visible until replaced. Reported durations determine the window type. When missing, primary defaults to session (monthly for Free and Go), and secondary defaults to weekly. A reported individual credit percentage appears as a separate monthly limit.
 
