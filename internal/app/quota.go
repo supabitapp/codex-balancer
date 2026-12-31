@@ -38,8 +38,20 @@ func (s *server) quota(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	accounts := s.pool.all()
 	out := quotaResponse{Version: 1, Accounts: make([]quotaAccount, 0, len(accounts))}
+	labelCounts := make(map[string]int, len(accounts))
 	for _, account := range accounts {
-		out.Accounts = append(out.Accounts, account.routingCandidate().quotaAccount(now))
+		entry := account.routingCandidate().quotaAccount(now)
+		if label := maskEmail(account.email()); label != "" && label != "***" {
+			entry.Label = label
+			labelCounts[label]++
+		}
+		out.Accounts = append(out.Accounts, entry)
+	}
+	for i := range out.Accounts {
+		entry := &out.Accounts[i]
+		if labelCounts[entry.Label] > 1 {
+			entry.Label += "·" + entry.ID[:6]
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }

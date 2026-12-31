@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"math"
 	"net/http"
@@ -85,7 +86,7 @@ func TestQuotaReturnsOnlyRedactedCachedWindows(t *testing.T) {
 		if got.Code != http.StatusOK || got.Header().Get("Content-Type") != "application/json" || got.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("response = %d %v", got.Code, got.Header())
 		}
-		for _, secret := range []string{"private-", "@", paid.IDToken, managed.IDToken, "providerInstanceId"} {
+		for _, secret := range []string{"private-", "example.com", paid.IDToken, managed.IDToken, "providerInstanceId"} {
 			if strings.Contains(got.Body.String(), secret) {
 				t.Fatalf("unexpected account data in %s", got.Body)
 			}
@@ -103,7 +104,7 @@ func TestQuotaReturnsOnlyRedactedCachedWindows(t *testing.T) {
 	}
 	accounts := read()
 	a, b := accounts[0], accounts[1]
-	if a.ID == "" || b.ID == "" || a.ID == b.ID || a.Label == "" || b.Label == "" || a.Label == b.Label {
+	if a.ID == "" || b.ID == "" || a.ID == b.ID || a.Label != "p***d@***.com·"+a.ID[:6] || b.Label != "p***d@***.com·"+b.ID[:6] {
 		t.Fatalf("indistinguishable accounts = %+v", accounts)
 	}
 	want := []map[string]any{
@@ -208,5 +209,27 @@ func TestQuotaUnknownExpiredAndOutOfRange(t *testing.T) {
 	got := readQuotaWindows(t, account)
 	if len(got) != 3 || got[0].UsedPercent != 0 || !got[0].ResetsAt.IsZero() || got[1].UsedPercent != 100 || got[2].UsedPercent != 0 {
 		t.Fatalf("bounded windows = %+v", got)
+	}
+}
+
+func TestQuotaAccountLabels(t *testing.T) {
+	known := testAccount("alex", 0)
+	unknown := testAccount("unknown", 0)
+	unknown.IDToken = "x." + base64.RawURLEncoding.EncodeToString([]byte(`{"https://api.openai.com/auth":{"chatgpt_account_id":"unknown"}}`)) + ".x"
+	malformed := testAccount("malformed", 0)
+	malformed.IDToken = "x." + base64.RawURLEncoding.EncodeToString([]byte(`{"email":"invalid","https://api.openai.com/auth":{"chatgpt_account_id":"malformed"}}`)) + ".x"
+	s := newTestServer(t, []*Account{known, unknown, malformed})
+	w := quotaRequest(s.routes(), http.MethodGet, "")
+	var out quotaResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || len(out.Accounts) != 3 {
+		t.Fatalf("quota = %s, error = %v", w.Body, err)
+	}
+	if got := out.Accounts[0].Label; got != "a***x@***.com" {
+		t.Fatalf("masked label = %q", got)
+	}
+	for _, entry := range out.Accounts[1:] {
+		if entry.Label != "Codex "+entry.ID[:10] {
+			t.Fatalf("fallback label = %q", entry.Label)
+		}
 	}
 }
